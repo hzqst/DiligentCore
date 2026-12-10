@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.11)
 # A single NGX loader/state owner even when SR and RR are loaded as separate DLLs.
 FetchContent_Declare(DLSS-Headers
     GIT_REPOSITORY https://github.com/hzqst/DLSS-Headers.git
-    GIT_TAG 05bc207f59405548b4b49e76341502eb35680a33
+    GIT_TAG 1a085c2116d9b4e04b864c7bffa56775eee51c1b
 )
 FetchContent_MakeAvailable(DLSS-Headers)
 
