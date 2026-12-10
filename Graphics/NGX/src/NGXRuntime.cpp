@@ -2,9 +2,13 @@
  * Licensed under the Apache License, Version 2.0.
  */
 #include <vulkan/vulkan.h>
-#include "WinHPreface.h"
-#include <Windows.h>
-#include "WinHPostface.h"
+#if PLATFORM_WIN32
+#    include "WinHPreface.h"
+#    include <Windows.h>
+#    include "WinHPostface.h"
+#else
+#    include <dlfcn.h>
+#endif
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_vk.h>
 #include "NGXRuntime.hpp"
@@ -40,10 +44,30 @@ void Shutdown(NGXRuntime& Runtime)
     DestroyNGXParameters(Runtime, Runtime.Capabilities);
     switch (Runtime.Native.Backend)
     {
+#if PLATFORM_WIN32
         case NGXBackend::D3D11: NVSDK_NGX_D3D11_Shutdown1(static_cast<ID3D11Device*>(Runtime.Native.Device)); break;
         case NGXBackend::D3D12: NVSDK_NGX_D3D12_Shutdown1(static_cast<ID3D12Device*>(Runtime.Native.Device)); break;
+#endif
         case NGXBackend::Vulkan: NVSDK_NGX_VULKAN_Shutdown1(static_cast<VkDevice>(Runtime.Native.Device)); break;
+        default: break;
     }
+}
+
+// NGX loads Vulkan entry points through the loader the device was created with, which is already in the process.
+PFN_vkGetInstanceProcAddr GetLoadedVulkanInstanceProcAddr()
+{
+#if PLATFORM_WIN32
+    const auto Loader = GetModuleHandleW(L"vulkan-1.dll");
+    return Loader ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(GetProcAddress(Loader, "vkGetInstanceProcAddr")) : nullptr;
+#else
+    void* Loader = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_NOLOAD);
+    if (!Loader)
+        return nullptr;
+    const auto GIPA = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(Loader, "vkGetInstanceProcAddr"));
+    // RTLD_NOLOAD only added a reference to the loader the device keeps loaded.
+    dlclose(Loader);
+    return GIPA;
+#endif
 }
 } // namespace
 
@@ -89,21 +113,23 @@ std::shared_ptr<NGXRuntime> AcquireNGXRuntime(const NGXDevice& Device)
         NVSDK_NGX_Result Result = NVSDK_NGX_Result_Fail;
         switch (Device.Backend)
         {
+#if PLATFORM_WIN32
             case NGXBackend::D3D11:
                 Result = NVSDK_NGX_D3D11_Init_with_ProjectID(ProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "0", L".", static_cast<ID3D11Device*>(Device.Device));
                 break;
             case NGXBackend::D3D12:
                 Result = NVSDK_NGX_D3D12_Init_with_ProjectID(ProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "0", L".", static_cast<ID3D12Device*>(Device.Device));
                 break;
+#endif
             case NGXBackend::Vulkan:
             {
-                const auto Loader = GetModuleHandleW(L"vulkan-1.dll");
-                const auto GIPA   = reinterpret_cast<PFN_vkGetInstanceProcAddr>(GetProcAddress(Loader, "vkGetInstanceProcAddr"));
-                const auto GDPA   = GIPA ? reinterpret_cast<PFN_vkGetDeviceProcAddr>(GIPA(static_cast<VkInstance>(Device.Instance), "vkGetDeviceProcAddr")) : nullptr;
-                Result            = NVSDK_NGX_VULKAN_Init_with_ProjectID(ProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "0", L".", static_cast<VkInstance>(Device.Instance), static_cast<VkPhysicalDevice>(Device.PhysicalDevice), static_cast<VkDevice>(Device.Device),
+                const auto GIPA = GetLoadedVulkanInstanceProcAddr();
+                const auto GDPA = GIPA ? reinterpret_cast<PFN_vkGetDeviceProcAddr>(GIPA(static_cast<VkInstance>(Device.Instance), "vkGetDeviceProcAddr")) : nullptr;
+                Result          = NVSDK_NGX_VULKAN_Init_with_ProjectID(ProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "0", L".", static_cast<VkInstance>(Device.Instance), static_cast<VkPhysicalDevice>(Device.PhysicalDevice), static_cast<VkDevice>(Device.Device),
                                                               GIPA, GDPA);
                 break;
             }
+            default: break;
         }
         if (NVSDK_NGX_FAILED(Result))
         {
@@ -112,9 +138,12 @@ std::shared_ptr<NGXRuntime> AcquireNGXRuntime(const NGXDevice& Device)
         }
         switch (Device.Backend)
         {
+#if PLATFORM_WIN32
             case NGXBackend::D3D11: Result = NVSDK_NGX_D3D11_GetCapabilityParameters(&Runtime->Capabilities); break;
             case NGXBackend::D3D12: Result = NVSDK_NGX_D3D12_GetCapabilityParameters(&Runtime->Capabilities); break;
+#endif
             case NGXBackend::Vulkan: Result = NVSDK_NGX_VULKAN_GetCapabilityParameters(&Runtime->Capabilities); break;
+            default: break;
         }
         if (NVSDK_NGX_FAILED(Result) || !Runtime->Capabilities)
         {
@@ -144,9 +173,12 @@ NVSDK_NGX_Parameter* AllocateNGXParameters(NGXRuntime& Runtime)
     NVSDK_NGX_Result     Result = NVSDK_NGX_Result_Fail;
     switch (Runtime.Native.Backend)
     {
+#if PLATFORM_WIN32
         case NGXBackend::D3D11: Result = NVSDK_NGX_D3D11_AllocateParameters(&Params); break;
         case NGXBackend::D3D12: Result = NVSDK_NGX_D3D12_AllocateParameters(&Params); break;
+#endif
         case NGXBackend::Vulkan: Result = NVSDK_NGX_VULKAN_AllocateParameters(&Params); break;
+        default: break;
     }
     return NVSDK_NGX_SUCCEED(Result) ? Params : nullptr;
 }
@@ -158,9 +190,12 @@ void DestroyNGXParameters(NGXRuntime& Runtime, NVSDK_NGX_Parameter* Params)
         return;
     switch (Runtime.Native.Backend)
     {
+#if PLATFORM_WIN32
         case NGXBackend::D3D11: NVSDK_NGX_D3D11_DestroyParameters(Params); break;
         case NGXBackend::D3D12: NVSDK_NGX_D3D12_DestroyParameters(Params); break;
+#endif
         case NGXBackend::Vulkan: NVSDK_NGX_VULKAN_DestroyParameters(Params); break;
+        default: break;
     }
 }
 } // namespace Diligent

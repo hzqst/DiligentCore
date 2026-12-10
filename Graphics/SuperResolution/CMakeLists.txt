@@ -15,6 +15,7 @@ if(PLATFORM_WIN32 AND NOT MINGW_BUILD AND (CMAKE_SIZEOF_VOID_P EQUAL 8) AND ("${
         set(DILIGENT_DSR_SUPPORTED  TRUE CACHE INTERNAL "DirectSR is supported on Win32 platform")
     endif()
 endif()
+# Graphics/CMakeLists.txt enables DLSS on Linux x86_64 with Vulkan, where NGX ships its Linux loader.
 
 if(${DILIGENT_NO_DLSS})
     set(DILIGENT_DLSS_SUPPORTED FALSE CACHE INTERNAL "DLSS is forcibly disabled")

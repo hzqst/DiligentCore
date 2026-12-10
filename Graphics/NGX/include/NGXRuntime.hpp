@@ -7,10 +7,15 @@
 #include <nvsdk_ngx_defs.h>
 #include <nvsdk_ngx_params.h>
 
-#ifdef DILIGENT_NGX_EXPORTS
-#    define DILIGENT_NGX_API __declspec(dllexport)
+#if defined(_MSC_VER)
+#    ifdef DILIGENT_NGX_EXPORTS
+#        define DILIGENT_NGX_API __declspec(dllexport)
+#    else
+#        define DILIGENT_NGX_API __declspec(dllimport)
+#    endif
 #else
-#    define DILIGENT_NGX_API __declspec(dllimport)
+// https://gcc.gnu.org/wiki/Visibility
+#    define DILIGENT_NGX_API __attribute__((visibility("default")))
 #endif
 
 namespace Diligent
