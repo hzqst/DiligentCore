@@ -2,7 +2,7 @@
 
 `IRayReconstruction` reconstructs noisy ray-traced radiance and performs temporal
 upscaling in one operation. The first implementation uses NVIDIA NGX DLSSD directly
-on Windows x64 (D3D12 and Vulkan), without Streamline. It is independent of
+on Windows x64 (D3D12 and Vulkan) and Linux x86_64 (Vulkan), without Streamline. It is independent of
 `ISuperResolution`; do not run conventional DLSS SR on its output.
 
 ## Implementation structure
@@ -17,7 +17,7 @@ The module follows the SuperResolution base/provider/factory structure:
   registers providers and dispatches by variant ID without SDK-specific logic.
 - `RayReconstructionDLSS` owns per-object NGX parameters and feature lifetime,
   maps common DLSSD parameters, and delegates native operations to its backend.
-  `DLSSProviderD3D12.cpp` and `DLSSProviderVk.cpp` acquire the shared runtime and
+  `DLSSProviderD3D12.cpp` and `RayReconstructionDLSSProviderVk.cpp` acquire the shared runtime and
   implement native validation, resource conversion, creation, evaluation, and release.
   Providers and execution objects share backend ownership, so destroying the factory
   does not invalidate an execution object.
@@ -31,9 +31,11 @@ Keep SDK types and backend-specific checks within that implementation.
 ## Initialization
 
 Link `Diligent-RayReconstruction-static` or `Diligent-RayReconstruction-shared`.
-Deploy `DiligentNGX_64d.dll`/`DiligentNGX_64r.dll` using
-`copy_diligent_ngx_runtime(target)` and `nvngx_dlssd.dll` using
-`copy_dlssd_dlls(target)`. Shared RR additionally needs the RayReconstruction DLL.
+Deploy `DiligentNGX_64d.dll`/`DiligentNGX_64r.dll` (`libDiligentNGX.so` on Linux) using
+`copy_diligent_ngx_runtime(target)` and `nvngx_dlssd.dll` (`libnvidia-ngx-dlssd.so.<version>`
+on Linux, under NVIDIA's versioned name) using `copy_dlssd_dlls(target)`. Shared RR additionally
+needs the RayReconstruction module. The Linux driver does not ship the DLSS runtimes, so they must
+be deployed beside the executable or the NGX module.
 The SDK is obtained from the pinned hzqst/DLSS-Headers commit; `DLSS_BUILD_VARIANT`
 selects `rel` (default) or `dev` independently of the application build configuration.
 When linking installed static archives directly, also link the installed

@@ -1,0 +1,17 @@
+/* Linux exports of DiligentNGX: the NGX loader entry points that the SR and RR providers call (see NGX.def), and
+   the Diligent NGX runtime API. */
+{
+    global:
+        NVSDK_NGX_*;
+        extern "C++" {
+            Diligent::AcquireNGXRuntime*;
+            Diligent::GetNGXCapabilities*;
+            Diligent::AllocateNGXParameters*;
+            Diligent::DestroyNGXParameters*;
+            Diligent::LockNGX*;
+            Diligent::UnlockNGX*;
+            Diligent::GetNGXVulkanExtensions*;
+        };
+    local:
+        *;
+};

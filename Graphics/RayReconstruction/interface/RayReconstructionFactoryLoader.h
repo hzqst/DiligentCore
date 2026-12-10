@@ -15,7 +15,13 @@ inline CreateRayReconstructionFactoryType DILIGENT_GLOBAL_FUNCTION(LoadRayRecons
     return (CreateRayReconstructionFactoryType)LoadEngineDll("RayReconstruction", "CreateRayReconstructionFactory");
 }
 #else
-void DILIGENT_GLOBAL_FUNCTION(CreateRayReconstructionFactory)(IRenderDevice* pDevice, IRayReconstructionFactory** ppFactory);
+#    if defined(_MSC_VER)
+#        define DILIGENT_RAY_RECONSTRUCTION_API
+#    else
+// https://gcc.gnu.org/wiki/Visibility
+#        define DILIGENT_RAY_RECONSTRUCTION_API __attribute__((visibility("default")))
+#    endif
+DILIGENT_RAY_RECONSTRUCTION_API void DILIGENT_GLOBAL_FUNCTION(CreateRayReconstructionFactory)(IRenderDevice* pDevice, IRayReconstructionFactory** ppFactory);
 #endif
 inline void DILIGENT_GLOBAL_FUNCTION(LoadAndCreateRayReconstructionFactory)(IRenderDevice* pDevice, IRayReconstructionFactory** ppFactory)
 {
