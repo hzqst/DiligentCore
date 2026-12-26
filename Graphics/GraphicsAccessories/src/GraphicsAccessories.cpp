@@ -378,9 +378,9 @@ const TextureFormatAttribs& GetTextureFormatAttribs(TEXTURE_FORMAT Format)
 
             // http://www.g-truc.net/post-0335.html
             // http://renderingpipeline.com/2012/07/texture-compression/
-            INIT_TEX_FORMAT_INFO(TEX_FORMAT_BC1_TYPELESS,            8,  3, COMPONENT_TYPE_COMPRESSED,  true, 4,4);
-            INIT_TEX_FORMAT_INFO(TEX_FORMAT_BC1_UNORM,               8,  3, COMPONENT_TYPE_COMPRESSED, false, 4,4);
-            INIT_TEX_FORMAT_INFO(TEX_FORMAT_BC1_UNORM_SRGB,          8,  3, COMPONENT_TYPE_COMPRESSED, false, 4,4);
+            INIT_TEX_FORMAT_INFO(TEX_FORMAT_BC1_TYPELESS,            8,  4, COMPONENT_TYPE_COMPRESSED,  true, 4,4);
+            INIT_TEX_FORMAT_INFO(TEX_FORMAT_BC1_UNORM,               8,  4, COMPONENT_TYPE_COMPRESSED, false, 4,4);
+            INIT_TEX_FORMAT_INFO(TEX_FORMAT_BC1_UNORM_SRGB,          8,  4, COMPONENT_TYPE_COMPRESSED, false, 4,4);
             INIT_TEX_FORMAT_INFO(TEX_FORMAT_BC2_TYPELESS,            16, 4, COMPONENT_TYPE_COMPRESSED,  true, 4,4);
             INIT_TEX_FORMAT_INFO(TEX_FORMAT_BC2_UNORM,               16, 4, COMPONENT_TYPE_COMPRESSED, false, 4,4);
             INIT_TEX_FORMAT_INFO(TEX_FORMAT_BC2_UNORM_SRGB,          16, 4, COMPONENT_TYPE_COMPRESSED, false, 4,4);
