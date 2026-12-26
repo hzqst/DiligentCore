@@ -264,6 +264,12 @@ public:
                 return TEX_FORMAT_RGBA8_UNORM;
             }
 
+            // BC1 textures are created with alpha, but a texture attached by its handle may have a format without it.
+            if (GlFormat == GL_COMPRESSED_RGB_S3TC_DXT1_EXT)
+                return TEX_FORMAT_BC1_UNORM;
+            if (GlFormat == GL_COMPRESSED_SRGB_S3TC_DXT1_EXT)
+                return TEX_FORMAT_BC1_UNORM_SRGB;
+
             UNEXPECTED("Unknown GL format");
             return TEX_FORMAT_UNKNOWN;
         }
