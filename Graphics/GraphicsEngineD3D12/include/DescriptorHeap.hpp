@@ -491,10 +491,9 @@ public:
 
     ~GPUDescriptorHeap();
 
-    virtual DescriptorHeapAllocation Allocate(uint32_t Count) override final
-    {
-        return m_HeapAllocationManager.Allocate(Count);
-    }
+    // Allocates Count descriptors from the static/mutable part. Reports an error in all build
+    // configurations if there is no contiguous range of the requested size.
+    virtual DescriptorHeapAllocation Allocate(uint32_t Count) override final;
 
     virtual void   Free(DescriptorHeapAllocation&& Allocation, Uint64 CmdQueueMask) override final;
     virtual Uint32 GetDescriptorSize() const override final { return m_DescriptorSize; }
@@ -529,6 +528,10 @@ protected:
 
     // Allocation manager for dynamic part
     DescriptorHeapAllocationManager m_DynamicAllocationsManager;
+
+    // Whether a failed allocation from the static/mutable part has been reported.
+    // Only the first failure is reported, as the following ones may happen every frame.
+    std::atomic_bool m_StaticAllocationFailureReported{false};
 };
 
 
