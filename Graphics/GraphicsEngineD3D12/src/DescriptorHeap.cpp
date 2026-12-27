@@ -455,6 +455,20 @@ GPUDescriptorHeap::~GPUDescriptorHeap()
                      MaxDynamicSize, '/', TotalDynamicSize, " (", std::fixed, std::setprecision(2), MaxDynamicSize * 100.0 / TotalDynamicSize, "%).");
 }
 
+DescriptorHeapAllocation GPUDescriptorHeap::Allocate(uint32_t Count)
+{
+    DescriptorHeapAllocation Allocation = m_HeapAllocationManager.Allocate(Count);
+    if (Allocation.IsNull() && !m_StaticAllocationFailureReported.exchange(true))
+    {
+        LOG_ERROR("Failed to allocate ", Count, " contiguous descriptor(s) from the static/mutable space in ",
+                  GetD3D12DescriptorHeapTypeLiteralName(m_HeapDesc.Type), " GPU descriptor heap: ",
+                  m_HeapAllocationManager.GetNumAvailableDescriptors(), " of ", m_HeapAllocationManager.GetMaxDescriptors(),
+                  " descriptors are free, but may be fragmented. Consider increasing GPUDescriptorHeapSize[",
+                  int{m_HeapDesc.Type}, "] in EngineD3D12CreateInfo.");
+    }
+    return Allocation;
+}
+
 void GPUDescriptorHeap::Free(DescriptorHeapAllocation&& Allocation, Uint64 CmdQueueMask)
 {
     struct StaleAllocation
