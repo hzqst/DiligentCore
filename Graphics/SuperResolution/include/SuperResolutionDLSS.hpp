@@ -63,7 +63,7 @@ public:
 protected:
     RefCntAutoPtr<IRenderDevice> m_pDevice;
     std::shared_ptr<NGXRuntime>  m_Runtime;
-    NVSDK_NGX_Parameter* m_pNGXParams = nullptr;
+    NVSDK_NGX_Parameter*         m_pNGXParams = nullptr;
 };
 
 template <auto CreateFeature, auto ReleaseFeature>
@@ -139,11 +139,11 @@ protected:
 protected:
     RefCntAutoPtr<IRenderDevice> m_pDevice;
     std::shared_ptr<NGXRuntime>  m_Runtime;
-    NVSDK_NGX_Parameter* const m_pNGXParams;
+    NVSDK_NGX_Parameter* const   m_pNGXParams;
 
 private:
-    NVSDK_NGX_Handle* m_pDLSSFeature     = nullptr;
-    Int32             m_DLSSFeatureFlags = 0;
+    NVSDK_NGX_Handle*                          m_pDLSSFeature     = nullptr;
+    Int32                                      m_DLSSFeatureFlags = 0;
     std::vector<RefCntAutoPtr<IDeviceContext>> m_Contexts;
 };
 
