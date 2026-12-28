@@ -51,6 +51,10 @@
 #    include "include/WinPixEventRuntime/pix3.h"
 #endif
 
+#ifndef DILIGENT_D3D12_TLAS_ALIASING_BARRIER_WORKAROUND
+#    define DILIGENT_D3D12_TLAS_ALIASING_BARRIER_WORKAROUND 0
+#endif
+
 namespace Diligent
 {
 
@@ -195,6 +199,9 @@ private:
     ID3D12Resource* m_pd3d12Resource = nullptr;
 
     bool m_RequireUAVBarrier = false;
+
+    // Set when a global aliasing barrier must follow the UAV barrier, see DILIGENT_D3D12_TLAS_ALIASING_BARRIER_WORKAROUND.
+    bool m_RequireGlobalAliasingBarrier = false;
 
     const D3D12_RESOURCE_STATES m_ResStateMask;
 };
@@ -354,6 +361,15 @@ void StateTransitionHelper::AddD3D12ResourceBarriers(TopLevelASD3D12Impl& TLAS, 
     if (m_OldState == RESOURCE_STATE_BUILD_AS_WRITE || m_Barrier.NewState == RESOURCE_STATE_BUILD_AS_WRITE)
         m_RequireUAVBarrier = true;
 
+#if DILIGENT_D3D12_TLAS_ALIASING_BARRIER_WORKAROUND
+    // On some NVIDIA drivers (observed on RTX 5060 with driver 621.47), ray queries in graphics shaders
+    // miss geometry when the TLAS was built earlier in the same command list, even after the UAV barrier
+    // required by the DXR spec. A global aliasing barrier, or a command list boundary, avoids the problem.
+    // Repro: https://github.com/hzqst/NvD3D12RayQueryUAV_BugRepro
+    if (m_OldState == RESOURCE_STATE_BUILD_AS_WRITE && (m_Barrier.NewState & RESOURCE_STATE_RAY_TRACING) != 0)
+        m_RequireGlobalAliasingBarrier = true;
+#endif
+
 #ifdef DILIGENT_DEVELOPMENT
     if (m_Barrier.NewState & RESOURCE_STATE_RAY_TRACING)
     {
@@ -432,6 +448,13 @@ void StateTransitionHelper::operator()(ResourceType& Resource)
         DEV_CHECK_ERR(m_Barrier.TransitionType == STATE_TRANSITION_TYPE_IMMEDIATE, "UAV barriers must not be split");
         D3D12_RESOURCE_BARRIER d3d12Barrier{D3D12_RESOURCE_BARRIER_TYPE_UAV, D3D12_RESOURCE_BARRIER_FLAG_NONE, {}};
         d3d12Barrier.UAV.pResource = m_pd3d12Resource;
+        m_CmdCtx.ResourceBarrier(d3d12Barrier);
+    }
+
+    if (m_RequireGlobalAliasingBarrier)
+    {
+        // Null before and after resources make the aliasing barrier apply to all resources.
+        const D3D12_RESOURCE_BARRIER d3d12Barrier{D3D12_RESOURCE_BARRIER_TYPE_ALIASING, D3D12_RESOURCE_BARRIER_FLAG_NONE, {}};
         m_CmdCtx.ResourceBarrier(d3d12Barrier);
     }
 }

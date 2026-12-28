@@ -201,6 +201,13 @@ PUBLIC
 )
 
 target_compile_definitions(Diligent-GraphicsEngineD3D12-static PRIVATE USE_D3D12_LOADER=${USE_D3D12_LOADER})
+
+option(DILIGENT_D3D12_TLAS_ALIASING_BARRIER_WORKAROUND
+       "Issue a global aliasing barrier after TLAS builds so that ray queries in graphics shaders see them on affected NVIDIA drivers"
+       OFF)
+target_compile_definitions(Diligent-GraphicsEngineD3D12-static PRIVATE
+    DILIGENT_D3D12_TLAS_ALIASING_BARRIER_WORKAROUND=$<BOOL:${DILIGENT_D3D12_TLAS_ALIASING_BARRIER_WORKAROUND}>)
+
 if(NOT ${USE_D3D12_LOADER})
     # Link with d3d12.lib if we don't use d3d12 loader
     target_link_libraries(Diligent-GraphicsEngineD3D12-static PRIVATE d3d12.lib)
