@@ -49,6 +49,9 @@ std::atomic_int     TestingEnvironment::m_NumAllowedErrors{0};
 std::vector<std::string> TestingEnvironment::m_ExpectedErrorSubstrings;
 std::mutex               TestingEnvironment::m_ExpectedErrorSubstringsMtx{};
 
+std::mutex                            TestingEnvironment::m_IgnoredErrorsMtx{};
+std::vector<std::vector<std::string>> TestingEnvironment::m_IgnoredErrors;
+
 TestingEnvironment::TestingEnvironment()
 {
     VERIFY(m_pTheEnvironment == nullptr, "Testing environment object has already been initialized!");
@@ -92,7 +95,11 @@ void TestingEnvironment::MessageCallback(DEBUG_MESSAGE_SEVERITY Severity,
                                          int                    Line)
 {
     TextColor MsgColor = TextColor::Auto;
-    if (Severity == DEBUG_MESSAGE_SEVERITY_ERROR || Severity == DEBUG_MESSAGE_SEVERITY_FATAL_ERROR)
+    if (Severity == DEBUG_MESSAGE_SEVERITY_ERROR && IsIgnoredError(Message))
+    {
+        MsgColor = TextColor::DarkYellow;
+    }
+    else if (Severity == DEBUG_MESSAGE_SEVERITY_ERROR || Severity == DEBUG_MESSAGE_SEVERITY_FATAL_ERROR)
     {
         if (m_NumAllowedErrors == 0)
         {
@@ -116,6 +123,33 @@ void TestingEnvironment::MessageCallback(DEBUG_MESSAGE_SEVERITY Severity,
     }
 
     PlatformDebug::OutputDebugMessage(Severity, Message, Function, File, Line, MsgColor);
+}
+
+bool TestingEnvironment::IsIgnoredError(const Char* Message)
+{
+    if (Message == nullptr)
+        return false;
+
+    std::lock_guard<std::mutex> Lock{m_IgnoredErrorsMtx};
+    return std::any_of(m_IgnoredErrors.begin(), m_IgnoredErrors.end(), [Message](const std::vector<std::string>& Substrings) {
+        return std::all_of(Substrings.begin(), Substrings.end(), [Message](const std::string& Substring) {
+            return strstr(Message, Substring.c_str()) != nullptr;
+        });
+    });
+}
+
+TestingEnvironment::IgnoredErrorScope::IgnoredErrorScope(std::vector<std::string> Substrings)
+{
+    VERIFY(!Substrings.empty(), "At least one substring is required to identify an ignored error");
+    std::lock_guard<std::mutex> Lock{m_IgnoredErrorsMtx};
+    m_IgnoredErrors.push_back(std::move(Substrings));
+}
+
+TestingEnvironment::IgnoredErrorScope::~IgnoredErrorScope()
+{
+    std::lock_guard<std::mutex> Lock{m_IgnoredErrorsMtx};
+    VERIFY_EXPR(!m_IgnoredErrors.empty());
+    m_IgnoredErrors.pop_back();
 }
 
 void TestingEnvironment::SetErrorAllowance(int NumErrorsToAllow, const char* InfoMessage)

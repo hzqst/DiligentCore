@@ -8,6 +8,8 @@
 #include "LoadEngineDll.h"
 #include <atomic>
 #include <cstring>
+#include <memory>
+#include <string>
 #include <vector>
 #if SUPER_RESOLUTION_SUPPORTED
 #    include "SuperResolutionFactoryLoader.h"
@@ -173,6 +175,19 @@ TEST(RayReconstructionTest, EvaluateAndReadback)
     Uint32 Count = 0;
     Factory->EnumerateVariants(Count, nullptr);
     if (!Count) GTEST_SKIP() << "NGX Ray Reconstruction unavailable";
+
+    // NGX DLSS-RR (observed with nvngx_dlssd.dll 310.9.16) creates two internal images in the undefined layout when a
+    // feature is created, never transitions them from it, and its first barrier on them declares the general layout as
+    // the old one. The validation layer reports it on submit. Repro: https://github.com/hzqst/NvD3D12VkRRResourceTransition_BugRepro
+    std::unique_ptr<TestingEnvironment::IgnoredErrorScope> IgnoreNGXLayoutError;
+    if (Device->GetDeviceInfo().IsVulkanDevice())
+    {
+        IgnoreNGXLayoutError = std::make_unique<TestingEnvironment::IgnoredErrorScope>(std::vector<std::string>{
+            "VUID-vkCmdDraw-None-09600",
+            "[nv.ngx.dlssd.resource]",
+            "to be in layout VK_IMAGE_LAYOUT_GENERAL--instead, current layout is VK_IMAGE_LAYOUT_UNDEFINED",
+        });
+    }
 
     // Exercise native and upscaled output, both roughness representations, and recreation.
     for (auto Quality : {RAY_RECONSTRUCTION_QUALITY_QUALITY, RAY_RECONSTRUCTION_QUALITY_NATIVE})

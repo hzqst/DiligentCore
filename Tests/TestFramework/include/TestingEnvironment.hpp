@@ -94,6 +94,18 @@ public:
         }
     };
 
+    /// While the scope is alive, errors that contain every given substring are still printed,
+    /// but do not fail the test. Use it only for known issues in third-party components.
+    class IgnoredErrorScope
+    {
+    public:
+        explicit IgnoredErrorScope(std::vector<std::string> Substrings);
+        ~IgnoredErrorScope();
+
+        IgnoredErrorScope(const IgnoredErrorScope&) = delete;
+        IgnoredErrorScope& operator=(const IgnoredErrorScope&) = delete;
+    };
+
 protected:
     static void MessageCallback(DEBUG_MESSAGE_SEVERITY Severity,
                                 const Char*            Message,
@@ -107,6 +119,11 @@ protected:
 
     static std::mutex               m_ExpectedErrorSubstringsMtx;
     static std::vector<std::string> m_ExpectedErrorSubstrings;
+
+    static bool IsIgnoredError(const Char* Message);
+
+    static std::mutex                            m_IgnoredErrorsMtx;
+    static std::vector<std::vector<std::string>> m_IgnoredErrors;
 };
 
 } // namespace Testing
