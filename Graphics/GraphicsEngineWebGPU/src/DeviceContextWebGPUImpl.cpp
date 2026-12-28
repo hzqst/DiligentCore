@@ -26,6 +26,10 @@
 
 #include "pch.h"
 
+#if PLATFORM_WEB
+#    include <emscripten.h>
+#endif
+
 #include "DeviceContextWebGPUImpl.hpp"
 #include "RenderDeviceWebGPUImpl.hpp"
 #include "TextureWebGPUImpl.hpp"
@@ -739,6 +743,11 @@ void DeviceContextWebGPUImpl::MapBuffer(IBuffer*  pBuffer,
                                 "access and use MAP_FLAG_DO_NOT_WAIT flag.");
         }
         pMappedData = pBufferWebGPU->Map(MapType);
+#ifdef DILIGENT_DEBUG
+        // The base class tracks the attempted map, but a failed map has no matching UnmapBuffer.
+        if (pMappedData == nullptr)
+            TDeviceContextBase::UnmapBuffer(pBuffer, MapType);
+#endif
     }
     else if (MapType == MAP_WRITE)
     {
@@ -1256,7 +1265,12 @@ void DeviceContextWebGPUImpl::MapTextureSubresource(ITexture*                 pT
 
         const Uint64 DataSize = AlignUp(MipInfo.RowSize, TextureWebGPUImpl::ImageCopyBufferRowAlignment) * (MipInfo.StorageHeight / FmtAttribs.BlockHeight);
 
-        MappedData.pData       = pTextureWebGPU->Map(MapType, LocationOffset, DataSize);
+        MappedData.pData = pTextureWebGPU->Map(MapType, LocationOffset, DataSize);
+        if (!MappedData.pData)
+        {
+            MappedData = {};
+            return;
+        }
         MappedData.Stride      = AlignUp(MipInfo.RowSize, TextureWebGPUImpl::ImageCopyBufferRowAlignment);
         MappedData.DepthStride = MappedData.Stride * MipInfo.StorageHeight;
 
@@ -1368,10 +1382,13 @@ void DeviceContextWebGPUImpl::WaitForIdle()
 {
     Flush();
 #if PLATFORM_WEB
-    LOG_ERROR_MESSAGE("IDeviceContext::WaitForIdle() is not supported on the Web. Use non-blocking synchronization methods.");
-#else
-    m_pFence->Wait(m_FenceValue);
+    if (!emscripten_has_asyncify())
+    {
+        LOG_ERROR_MESSAGE("IDeviceContext::WaitForIdle() requires Asyncify or JSPI on the Web. Use non-blocking synchronization methods.");
+        return;
+    }
 #endif
+    m_pFence->Wait(m_FenceValue);
 }
 
 void DeviceContextWebGPUImpl::BeginQuery(IQuery* pQuery)
@@ -1521,17 +1538,30 @@ void DeviceContextWebGPUImpl::Flush()
         }
         m_SignaledFences.clear();
 
-        WGPUCommandBufferDescriptor wgpuCmdBufferDesc{};
-        WebGPUCommandBufferWrapper  wgpuCmdBuffer{wgpuCommandEncoderFinish(GetCommandEncoder(), &wgpuCmdBufferDesc)};
-        DEV_CHECK_ERR(wgpuCmdBuffer != nullptr, "Failed to finish command encoder");
+        if (m_wgpuCommandEncoder)
+        {
+            WGPUCommandBufferDescriptor wgpuCmdBufferDesc{};
+            WebGPUCommandBufferWrapper  wgpuCmdBuffer{wgpuCommandEncoderFinish(m_wgpuCommandEncoder, &wgpuCmdBufferDesc)};
+            DEV_CHECK_ERR(wgpuCmdBuffer != nullptr, "Failed to finish command encoder");
 
-        wgpuQueueSubmit(m_wgpuQueue, 1, &wgpuCmdBuffer.Get());
+            wgpuQueueSubmit(m_wgpuQueue, 1, &wgpuCmdBuffer.Get());
+            m_wgpuCommandEncoder.Reset(nullptr);
+        }
+        else
+        {
+            // Advance the queue for native uploads and resource retirement even without an encoder.
+            wgpuQueueSubmit(m_wgpuQueue, 0, nullptr);
+        }
+
         WGPUQueueWorkDoneCallbackInfo CallbackInfo{};
-        CallbackInfo.mode      = DefaultWGPUCallbackMode;
-        CallbackInfo.callback  = WorkDoneCallback;
-        CallbackInfo.userdata1 = pWorkDoneSyncPoint.Detach();
-        wgpuQueueOnSubmittedWorkDone(m_wgpuQueue, CallbackInfo);
-        m_wgpuCommandEncoder.Reset(nullptr);
+        CallbackInfo.mode       = DefaultWGPUCallbackMode;
+        CallbackInfo.callback   = WorkDoneCallback;
+        CallbackInfo.userdata1  = pWorkDoneSyncPoint.Detach();
+        const WGPUFuture Future = wgpuQueueOnSubmittedWorkDone(m_wgpuQueue, CallbackInfo);
+        // The first sync point tracks queue completion; the remaining points receive
+        // their buffer-mapping futures in ProcessAsyncReadback() below.
+        // SyncPoints retains this point even if the queue callback has already run.
+        SyncPoints.front()->SetFuture(Future);
 
         for (auto& PendingReadIt : m_PendingStagingReads)
         {
@@ -2082,6 +2112,8 @@ void DeviceContextWebGPUImpl::ClearAttachment(Int32                     RTIndex,
     }
 
     m_EncoderState.Invalidate(WebGPUEncoderState::CMD_ENCODER_STATE_PIPELINE_STATE);
+    // The attachment cleaner overwrites bind group 0 with its own uniform buffer binding.
+    m_BindInfo.StaleSRBMask |= m_BindInfo.ActiveSRBMask;
 }
 
 WGPURenderPassEncoder DeviceContextWebGPUImpl::PrepareForDraw(DRAW_FLAGS Flags)
@@ -2192,6 +2224,14 @@ void DeviceContextWebGPUImpl::CommitGraphicsPSO(WGPURenderPassEncoder CmdEncoder
     const DepthStencilStateDesc& DepthDesc        = GraphicsPipeline.DepthStencilDesc;
 
     m_EncoderState.SetUpToDate(WebGPUEncoderState::CMD_ENCODER_STATE_PIPELINE_STATE);
+
+    // WebGPU keeps the scissor rectangle across pipeline changes. When scissoring
+    // is disabled, we use a rectangle covering the entire framebuffer.
+    if (m_EncoderState.ScissorEnabled != GraphicsPipeline.RasterizerDesc.ScissorEnable)
+    {
+        m_EncoderState.ScissorEnabled = GraphicsPipeline.RasterizerDesc.ScissorEnable;
+        m_EncoderState.Invalidate(WebGPUEncoderState::CMD_ENCODER_STATE_SCISSOR_RECTS);
+    }
 
     if (m_pPipelineState->GetNumBufferSlotsUsed() != 0)
         m_EncoderState.Invalidate(WebGPUEncoderState::CMD_ENCODER_STATE_VERTEX_BUFFERS); // Vertex buffers need to be reset
@@ -2314,32 +2354,35 @@ void DeviceContextWebGPUImpl::CommitScissorRects(WGPURenderPassEncoder CmdEncode
 {
     DEV_CHECK_ERR(m_pPipelineState, "No pipeline state to commit!");
 
-    const bool ScissorEnabled = m_pPipelineState->GetGraphicsPipelineDesc().RasterizerDesc.ScissorEnable;
-
     bool UpdateScissorRects = false;
 
     auto UpdateWebGPUScissorRect = [&](const Rect& LHS, Rect& RHS) {
-        const int ScissorWidth  = std::max(std::min(LHS.right - LHS.left, static_cast<Int32>(m_FramebufferWidth) - LHS.left), 0);
-        const int ScissorHeight = std::max(std::min(LHS.bottom - LHS.top, static_cast<Int32>(m_FramebufferHeight) - LHS.top), 0);
+        // Clamp both edges before subtracting to avoid overflow and keep even empty scissors in bounds.
+        const Int32 Width         = static_cast<Int32>(m_FramebufferWidth);
+        const Int32 Height        = static_cast<Int32>(m_FramebufferHeight);
+        const Int32 Left          = std::clamp(LHS.left, 0, Width);
+        const Int32 Top           = std::clamp(LHS.top, 0, Height);
+        const Int32 ScissorWidth  = std::clamp(LHS.right, Left, Width) - Left;
+        const Int32 ScissorHeight = std::clamp(LHS.bottom, Top, Height) - Top;
 
         // clang-format off
-        if (RHS.left   != LHS.left     ||
-            RHS.top    != LHS.top      ||
+        if (RHS.left   != Left         ||
+            RHS.top    != Top          ||
             RHS.right  != ScissorWidth ||
             RHS.bottom != ScissorHeight)
         // clang-format on
         {
             UpdateScissorRects = true;
 
-            RHS.left   = LHS.left;
-            RHS.top    = LHS.top;
+            RHS.left   = Left;
+            RHS.top    = Top;
             RHS.right  = ScissorWidth;
             RHS.bottom = ScissorHeight;
         }
     };
 
     Uint32 NumScissors = 0;
-    if (ScissorEnabled)
+    if (m_EncoderState.ScissorEnabled)
     {
         NumScissors = m_NumScissorRects;
         for (Uint32 i = 0; i < NumScissors; ++i)
@@ -2354,7 +2397,7 @@ void DeviceContextWebGPUImpl::CommitScissorRects(WGPURenderPassEncoder CmdEncode
     }
 
     for (Uint32 i = NumScissors; i < m_EncoderState.ScissorRects.size(); ++i)
-        m_EncoderState.ScissorRects[i] = Rect{};
+        m_EncoderState.ScissorRects[i] = WebGPUEncoderState::InvalidScissorRect;
 
     if (UpdateScissorRects)
     {

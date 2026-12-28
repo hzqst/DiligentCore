@@ -1378,7 +1378,7 @@ void DXCompilerImpl::PatchResourceDeclaration(const TResourceBindingMap& Resourc
         for (; pos < DXIL.size(); ++pos)
         {
             const char c = DXIL[pos];
-            if (IsWordSymbol(c))
+            if (IsWordSymbol(c) || c == '$')
                 continue;
 
             if (c == '"')
@@ -1540,7 +1540,7 @@ void DXCompilerImpl::PatchResourceDeclaration(const TResourceBindingMap& Resourc
             ResType = RES_TYPE_UAV;
         else if (std::strncmp(&DXIL[pos], RWFmtBufferPart.c_str(), RWFmtBufferPart.length()) == 0)
             ResType = RES_TYPE_UAV;
-        else if ((NameParts & ~ALIGNMENT_LEGACY_PART) == 0)
+        else if ((NameParts & ~(ALIGNMENT_LEGACY_PART | STRING_PART)) == 0)
         {
             // !{i32 0, %Constants* undef,  or  !{i32 0, %dx.alignment.legacy.Constants* undef,
             //           ^                                                    ^
@@ -1557,7 +1557,17 @@ void DXCompilerImpl::PatchResourceDeclaration(const TResourceBindingMap& Resourc
                 const size_t NameLen = strlen(Name);
                 if (std::strncmp(&DXIL[pos], Name, NameLen) == 0)
                 {
-                    const char c = DXIL[pos + NameLen];
+                    size_t NameEnd = pos + NameLen;
+                    if ((NameParts & STRING_PART) != 0)
+                    {
+                        // Quoted names may contain non-word symbols, so require a full match.
+                        if (DXIL[NameEnd] != '"')
+                        {
+                            continue;
+                        }
+                        ++NameEnd;
+                    }
+                    const char c = DXIL[NameEnd];
 
                     if (IsWordSymbol(c))
                         continue; // name is partially equal, continue searching

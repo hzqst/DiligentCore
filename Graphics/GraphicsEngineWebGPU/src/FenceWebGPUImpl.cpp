@@ -1,5 +1,5 @@
 /*
- *  Copyright 2023-2025 Diligent Graphics LLC
+ *  Copyright 2023-2026 Diligent Graphics LLC
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -27,6 +27,7 @@
 #include "pch.h"
 
 #include "FenceWebGPUImpl.hpp"
+#include "WebGPUAsync.hpp"
 #include "GraphicsAccessories.hpp"
 #include "RenderDeviceWebGPUImpl.hpp"
 
@@ -42,7 +43,7 @@ FenceWebGPUImpl::FenceWebGPUImpl(IReferenceCounters*     pRefCounters,
         LOG_ERROR_AND_THROW("Description of Fence '", m_Desc.Name, "' is invalid: ", GetFenceTypeString(m_Desc.Type), " is not supported in WebGPU.");
 }
 
-void FenceWebGPUImpl::ProcessSyncPoints()
+void FenceWebGPUImpl::ProcessSyncPoints(Uint64 ValueToWaitFor)
 {
     while (!m_SyncGroups.empty())
     {
@@ -57,20 +58,22 @@ void FenceWebGPUImpl::ProcessSyncPoints()
             }
             else
             {
-                break;
+                if (ValueToWaitFor == 0 || m_LastCompletedFenceValue.load() >= ValueToWaitFor)
+                    return;
+
+                // Queue completion alone is insufficient: each group also contains the
+                // staging-map futures required to make its readbacks available to the CPU.
+                if (!WaitForWebGPUFuture(m_pDevice->GetWebGPUInstance(), SyncPoints.front()->GetFuture()))
+                    return;
             }
         }
 
-        if (SyncPoints.empty())
-        {
-            UpdateLastCompletedFenceValue(SyncGroup.first);
-            m_SyncGroups.pop_front();
-        }
-        else
-        {
-            break;
-        }
+        UpdateLastCompletedFenceValue(SyncGroup.first);
+        m_SyncGroups.pop_front();
     }
+
+    if (ValueToWaitFor != 0 && m_LastCompletedFenceValue.load() < ValueToWaitFor)
+        LOG_ERROR_MESSAGE("Cannot wait for a WebGPU fence value that has not been submitted.");
 }
 
 Uint64 FenceWebGPUImpl::GetCompletedValue()
@@ -86,12 +89,7 @@ void FenceWebGPUImpl::Signal(Uint64 Value)
 
 void FenceWebGPUImpl::Wait(Uint64 Value)
 {
-#if PLATFORM_WEB
-    LOG_ERROR_MESSAGE("IFence::Wait() is not supported on the Web. Use non-blocking synchronization methods.");
-#else
-    while (GetCompletedValue() < Value)
-        m_pDevice->DeviceTick();
-#endif
+    ProcessSyncPoints(Value);
 }
 
 void FenceWebGPUImpl::AppendSyncPoints(const std::vector<RefCntAutoPtr<SyncPointWebGPUImpl>>& SyncPoints, Uint64 Value)

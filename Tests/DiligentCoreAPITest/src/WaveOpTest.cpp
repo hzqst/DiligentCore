@@ -1,5 +1,5 @@
 /*
- *  Copyright 2019-2024 Diligent Graphics LLC
+ *  Copyright 2019-2026 Diligent Graphics LLC
  *  Copyright 2015-2019 Egor Yusov
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
@@ -36,31 +36,42 @@ using namespace Diligent::Testing;
 namespace Diligent
 {
 
-TEST(WaveOpTest, CompileShader_HLSL)
+namespace
+{
+
+void TestCompileWaveOpShaderHLSL(bool NonUniformControlFlow)
 {
     auto* const pEnv    = GPUTestingEnvironment::GetInstance();
     auto* const pDevice = pEnv->GetDevice();
 
-    if (!pDevice->GetDeviceInfo().Features.WaveOp)
+    const auto& DeviceInfo = pDevice->GetDeviceInfo();
+    if (!DeviceInfo.Features.WaveOp)
     {
         GTEST_SKIP() << "Wave operations are not supported by this device";
     }
-    if (!pEnv->HasDXCompiler())
+
+    const auto& WaveOpProps    = pDevice->GetAdapterInfo().WaveOp;
+    auto        WaveOpFeatures = WaveOpProps.Features;
+    if (!DeviceInfo.IsWebGPUDevice())
     {
-        GTEST_SKIP() << "HLSL source code with wave operations can be compiled only by DXC";
+        if (!pEnv->HasDXCompiler())
+        {
+            GTEST_SKIP() << "This backend requires DXC to compile HLSL wave operations";
+        }
+        if (pEnv->GetDXCompilerVersion() < Version{1, 5})
+        {
+            // There is a bug in older versions of DXC that causes the following error:
+            //      opcode 'QuadReadAcross' should only be used in 'Pixel Shader'
+            WaveOpFeatures &= ~WAVE_FEATURE_QUAD;
+        }
+    }
+
+    if (NonUniformControlFlow && (WaveOpFeatures & WAVE_FEATURE_ARITHMETIC) == 0)
+    {
+        GTEST_SKIP() << "Arithmetic wave operations are not supported by this device";
     }
 
     GPUTestingEnvironment::ScopedReset EnvironmentAutoReset;
-
-    const auto& WaveOpProps = pDevice->GetAdapterInfo().WaveOp;
-
-    auto WaveOpFeatures = WaveOpProps.Features;
-    if (pEnv->GetDXCompilerVersion() < Version{1, 5})
-    {
-        // There is a bug in older versions of DXC that causes the following error:
-        //      opcode 'QuadReadAcross' should only be used in 'Pixel Shader'
-        WaveOpFeatures &= ~WAVE_FEATURE_QUAD;
-    }
 
     ASSERT_NE(WaveOpFeatures, WAVE_FEATURE_UNKNOWN);
     ASSERT_TRUE((WaveOpFeatures & WAVE_FEATURE_BASIC) != 0);
@@ -72,7 +83,9 @@ TEST(WaveOpTest, CompileShader_HLSL)
     ASSERT_GE(WaveOpProps.MaxSize, WaveOpProps.MinSize);
 
     ShaderMacroHelper Macros;
-    Macros.AddShaderMacro("SUBGROUP_SIZE", WaveOpProps.MinSize);
+    // glslang rejects unsigned literals in the HLSL numthreads attribute.
+    Macros.AddShaderMacro("SUBGROUP_SIZE", static_cast<int>(WaveOpProps.MinSize));
+    Macros.AddShaderMacro("NON_UNIFORM_CONTROL_FLOW", NonUniformControlFlow);
 
     // clang-format off
     Macros.AddShaderMacro("WAVE_FEATURE_BASIC",      (WaveOpFeatures & WAVE_FEATURE_BASIC)      != 0);
@@ -103,6 +116,8 @@ void main(uint DTid : SV_DispatchThreadID)
     }
     #endif
     #if WAVE_FEATURE_ARITHMETIC
+    // Exercise an active-lane reduction in divergent control flow when requested.
+    if (NON_UNIFORM_CONTROL_FLOW == 0 || (DTid & 1) != 0)
     {
         uint sum = WaveActiveSum(DTid);
         Accum += (sum & 1);
@@ -150,13 +165,28 @@ void main(uint DTid : SV_DispatchThreadID)
 }
 
 
+} // namespace
+
+TEST(WaveOpTest, CompileShader_HLSL)
+{
+    TestCompileWaveOpShaderHLSL(false);
+}
+
+TEST(WaveOpTest, CompileShader_HLSL_NonUniformControlFlow)
+{
+    // On WebGPU, shader creation converts SPIR-V to WGSL, and pipeline creation
+    // remaps the WGSL resources. Both steps must preserve divergent wave operations.
+    TestCompileWaveOpShaderHLSL(true);
+}
+
+
 TEST(WaveOpTest, CompileShader_GLSL)
 {
     auto* const pEnv       = GPUTestingEnvironment::GetInstance();
     auto* const pDevice    = pEnv->GetDevice();
     const auto& DeviceInfo = pDevice->GetDeviceInfo();
 
-    if (!DeviceInfo.IsVulkanDevice() && !DeviceInfo.IsGLDevice())
+    if (!DeviceInfo.IsVulkanDevice() && !DeviceInfo.IsGLDevice() && !DeviceInfo.IsWebGPUDevice())
     {
         GTEST_SKIP();
     }
@@ -221,7 +251,8 @@ TEST(WaveOpTest, CompileShader_GLSL)
 
 layout(local_size_x = SUBGROUP_SIZE, local_size_y = 1, local_size_z = 1) in;
 
-layout(std140) writeonly buffer WBuffer
+// WGSL storage buffers require read-only or read-write access.
+layout(std140) buffer WBuffer
 {
     uint g_WBuffer[];
 };

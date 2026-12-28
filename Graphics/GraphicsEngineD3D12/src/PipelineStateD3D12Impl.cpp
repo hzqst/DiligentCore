@@ -51,7 +51,7 @@
 #include "DynamicLinearAllocator.hpp"
 #include "D3DShaderResourceValidation.hpp"
 #include "DataBlobImpl.hpp"
-#include "HashUtils.hpp"
+#include "XXH128Hasher.hpp"
 
 #include "DXBCUtils.hpp"
 #include "DXCompiler.hpp"
@@ -64,64 +64,61 @@ constexpr INTERFACE_ID PipelineStateD3D12Impl::IID_InternalImpl;
 
 namespace
 {
-struct PipelineCacheHasher
-{
-    template <typename T>
-    void Update(const T& Value)
-    {
-        if constexpr (std::is_fundamental<T>::value || std::is_enum<T>::value)
-            UpdateRaw(&Value, sizeof(Value));
-        else
-            HashCombiner<PipelineCacheHasher, T>{*this}(Value);
-    }
-
-    void Update(const char* Value)
-    {
-        const Uint64 Length = Value != nullptr ? std::strlen(Value) : 0;
-        Update(Length);
-        UpdateRaw(Value, Length);
-    }
-
-    template <typename... Args>
-    void operator()(const Args&... Values)
-    {
-        (Update(Values), ...);
-    }
-
-    void UpdateRaw(const void* pData, Uint64 Size)
-    {
-        const auto* Bytes = static_cast<const Uint8*>(pData);
-        for (Uint64 i = 0; i < Size; ++i)
-        {
-            m_Hash ^= Bytes[i];
-            m_Hash *= FNVPrime;
-        }
-    }
-
-    Uint64 Get() const { return m_Hash; }
-
-private:
-    static constexpr Uint64 FNVOffsetBasis = 14695981039346656037ull;
-    static constexpr Uint64 FNVPrime       = 1099511628211ull;
-    Uint64                  m_Hash         = FNVOffsetBasis;
-};
-
-template <typename ShaderStagesType>
-std::wstring GetPipelineCacheName(const RootSignatureD3D12& RootSig, const ShaderStagesType& ShaderStages, const GraphicsPipelineDesc* pGraphics = nullptr)
+std::wstring GetPSOKey(const RootSignatureD3D12&                    RootSig,
+                       const PipelineStateD3D12Impl::TShaderStages& ShaderStages,
+                       const GraphicsPipelineDesc*                  pGraphics = nullptr)
 {
     // Hash the effective pipeline after binding remapping. Archive unpacking changes
     // create-info flags/signatures and shader bindings, but not the native pipeline.
-    PipelineCacheHasher Hasher;
+    XXH128State Hasher;
     Hasher(RootSig.GetHash(), pGraphics != nullptr);
+
     if (pGraphics != nullptr)
+    {
+        // Graphics and mesh pipelines have additional fixed-function state. Compute
+        // pipelines are fully described by the root signature and shader bytecode.
+        // Ray tracing uses a separate state-object creation path and is not cached here.
         Hasher(*pGraphics);
+    }
+
     for (const auto& Stage : ShaderStages)
     {
         Hasher(Stage.Type);
         for (const auto& Bytecode : Stage.ByteCodes)
             Hasher.UpdateRaw(Bytecode->GetConstDataPtr(), Bytecode->GetSize());
     }
-    return L"PSO_2_" + std::to_wstring(Hasher.Get());
+    return L"PSO_2_" + WidenString(Hasher.Digest().ToString());
+}
+
+template <typename LoadPipelineType, typename CreatePipelineType>
+CComPtr<ID3D12DeviceChild> LoadOrCreatePipeline(IPipelineStateCache*                         pPSOCache,
+                                                const RootSignatureD3D12&                    RootSig,
+                                                const PipelineStateD3D12Impl::TShaderStages& ShaderStages,
+                                                const GraphicsPipelineDesc*                  pGraphics,
+                                                const LoadPipelineType&                      LoadPipeline,
+                                                const CreatePipelineType&                    CreatePipeline)
+{
+    PipelineStateCacheD3D12Impl* const pCacheD3D12 = ClassPtrCast<PipelineStateCacheD3D12Impl>(pPSOCache);
+
+    std::wstring               PSOKey;
+    CComPtr<ID3D12DeviceChild> pPSO;
+    if (pCacheD3D12 != nullptr)
+    {
+        PSOKey = GetPSOKey(RootSig, ShaderStages, pGraphics);
+        pPSO   = LoadPipeline(*pCacheD3D12, PSOKey.c_str());
+    }
+
+    if (!pPSO)
+    {
+        // RenderDoc frame capture requires requesting IID_ID3D12PipelineState.
+        const HRESULT hr = CreatePipeline(__uuidof(ID3D12PipelineState), IID_PPV_ARGS_Helper(&pPSO));
+        if (FAILED(hr))
+            LOG_ERROR_AND_THROW("Failed to create pipeline state");
+
+        if (pCacheD3D12 != nullptr)
+            pCacheD3D12->StorePipeline(PSOKey.c_str(), pPSO);
+    }
+    return pPSO;
 }
 
 #ifdef _MSC_VER
@@ -702,9 +699,6 @@ void PipelineStateD3D12Impl::InitializePipeline(const GraphicsPipelineStateCreat
     TShaderStages ShaderStages;
     InitInternalObjects(CreateInfo, ShaderStages);
 
-    PipelineStateCacheD3D12Impl* const pPSOCacheD3D12 = ClassPtrCast<PipelineStateCacheD3D12Impl>(CreateInfo.pPSOCache);
-    const std::wstring                 CacheName      = pPSOCacheD3D12 ? GetPipelineCacheName(*m_RootSig, ShaderStages, &m_pGraphicsPipelineData->Desc) : std::wstring{};
-
     ID3D12Device* pd3d12Device = m_pDevice->GetD3D12Device();
     if (m_Desc.PipelineType == PIPELINE_TYPE_GRAPHICS)
     {
@@ -790,43 +784,38 @@ void PipelineStateD3D12Impl::InitializePipeline(const GraphicsPipelineStateCreat
         // The only valid bit is D3D12_PIPELINE_STATE_FLAG_TOOL_DEBUG, which can only be set on WARP devices.
         d3d12PSODesc.Flags = D3D12_PIPELINE_STATE_FLAG_NONE;
 
-        // Try to load from the cache
-        if (pPSOCacheD3D12 != nullptr)
-            m_pd3d12PSO = pPSOCacheD3D12->LoadGraphicsPipeline(CacheName.c_str(), d3d12PSODesc);
-        if (!m_pd3d12PSO)
-        {
-            // Note: renderdoc frame capture fails if any interface but IID_ID3D12PipelineState is requested
-            HRESULT hr = pd3d12Device->CreateGraphicsPipelineState(&d3d12PSODesc, __uuidof(ID3D12PipelineState), IID_PPV_ARGS_Helper(&m_pd3d12PSO));
-            if (FAILED(hr))
-                LOG_ERROR_AND_THROW("Failed to create pipeline state");
-
-            // Add to the cache
-            if (pPSOCacheD3D12 != nullptr)
-                pPSOCacheD3D12->StorePipeline(CacheName.c_str(), m_pd3d12PSO);
-        }
+        m_pd3d12PSO = LoadOrCreatePipeline(
+            CreateInfo.pPSOCache, *m_RootSig, ShaderStages, &GraphicsPipeline,
+            [&](PipelineStateCacheD3D12Impl& Cache, const wchar_t* Name) {
+                return Cache.LoadGraphicsPipeline(Name, d3d12PSODesc);
+            },
+            [&](REFIID IID, void** ppPSO) {
+                return pd3d12Device->CreateGraphicsPipelineState(&d3d12PSODesc, IID, ppPSO);
+            });
     }
 #ifdef D3D12_H_HAS_MESH_SHADER
     else if (m_Desc.PipelineType == PIPELINE_TYPE_MESH)
     {
         const GraphicsPipelineDesc& GraphicsPipeline = m_pGraphicsPipelineData->Desc;
 
+        // Omit the primitive topology subobject: mesh shaders declare their output topology
+        // with [outputtopology], and GraphicsPipeline.PrimitiveTopology is ignored.
         struct MESH_SHADER_PIPELINE_STATE_DESC
         {
-            PSS_SubObject<D3D12_PIPELINE_STATE_FLAGS, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS>                 Flags;
-            PSS_SubObject<UINT, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_NODE_MASK>                                   NodeMask;
-            PSS_SubObject<ID3D12RootSignature*, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE>              pRootSignature;
-            PSS_SubObject<D3D12_SHADER_BYTECODE, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS>                         PS;
-            PSS_SubObject<D3D12_SHADER_BYTECODE, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS>                         AS;
-            PSS_SubObject<D3D12_SHADER_BYTECODE, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS>                         MS;
-            PSS_SubObject<D3D12_BLEND_DESC, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND>                           BlendState;
-            PSS_SubObject<D3D12_DEPTH_STENCIL_DESC, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL>           DepthStencilState;
-            PSS_SubObject<D3D12_RASTERIZER_DESC, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER>                 RasterizerState;
-            PSS_SubObject<DXGI_SAMPLE_DESC, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC>                     SampleDesc;
-            PSS_SubObject<UINT, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK>                                 SampleMask;
-            PSS_SubObject<D3D12_PRIMITIVE_TOPOLOGY_TYPE, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY> PrimitiveTopologyType;
-            PSS_SubObject<DXGI_FORMAT, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT>                 DSVFormat;
-            PSS_SubObject<D3D12_RT_FORMAT_ARRAY, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS>      RTVFormatArray;
-            PSS_SubObject<D3D12_CACHED_PIPELINE_STATE, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO>           CachedPSO;
+            PSS_SubObject<D3D12_PIPELINE_STATE_FLAGS, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS>            Flags;
+            PSS_SubObject<UINT, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_NODE_MASK>                              NodeMask;
+            PSS_SubObject<ID3D12RootSignature*, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE>         pRootSignature;
+            PSS_SubObject<D3D12_SHADER_BYTECODE, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS>                    PS;
+            PSS_SubObject<D3D12_SHADER_BYTECODE, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS>                    AS;
+            PSS_SubObject<D3D12_SHADER_BYTECODE, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS>                    MS;
+            PSS_SubObject<D3D12_BLEND_DESC, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND>                      BlendState;
+            PSS_SubObject<D3D12_DEPTH_STENCIL_DESC, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL>      DepthStencilState;
+            PSS_SubObject<D3D12_RASTERIZER_DESC, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER>            RasterizerState;
+            PSS_SubObject<DXGI_SAMPLE_DESC, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC>                SampleDesc;
+            PSS_SubObject<UINT, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK>                            SampleMask;
+            PSS_SubObject<DXGI_FORMAT, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT>            DSVFormat;
+            PSS_SubObject<D3D12_RT_FORMAT_ARRAY, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS> RTVFormatArray;
+            PSS_SubObject<D3D12_CACHED_PIPELINE_STATE, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO>      CachedPSO;
         };
         MESH_SHADER_PIPELINE_STATE_DESC d3d12PSODesc = {};
 
@@ -854,11 +843,6 @@ void PipelineStateD3D12Impl::InitializePipeline(const GraphicsPipelineStateCreat
 
         BlendStateDesc_To_D3D12_BLEND_DESC(GraphicsPipeline.BlendDesc, *d3d12PSODesc.BlendState);
         d3d12PSODesc.SampleMask = GraphicsPipeline.SampleMask;
-
-        // Explicit topology keeps CreatePipelineState and PipelineLibrary::LoadPipeline
-        // descriptions identical; creation may infer topology from the mesh shader.
-        static const PrimitiveTopology_To_D3D12_PRIMITIVE_TOPOLOGY_TYPE PrimTopologyToD3D12TopologyType;
-        d3d12PSODesc.PrimitiveTopologyType = PrimTopologyToD3D12TopologyType[GraphicsPipeline.PrimitiveTopology];
 
         RasterizerStateDesc_To_D3D12_RASTERIZER_DESC(GraphicsPipeline.RasterizerDesc, *d3d12PSODesc.RasterizerState);
         DepthStencilStateDesc_To_D3D12_DEPTH_STENCIL_DESC(GraphicsPipeline.DepthStencilDesc, *d3d12PSODesc.DepthStencilState);
@@ -888,18 +872,14 @@ void PipelineStateD3D12Impl::InitializePipeline(const GraphicsPipelineStateCreat
         streamDesc.SizeInBytes                   = sizeof(d3d12PSODesc);
         streamDesc.pPipelineStateSubobjectStream = &d3d12PSODesc;
 
-        if (pPSOCacheD3D12 != nullptr)
-            m_pd3d12PSO = pPSOCacheD3D12->LoadPipeline(CacheName.c_str(), streamDesc);
-        if (!m_pd3d12PSO)
-        {
-            ID3D12Device2* pd3d12Device2 = m_pDevice->GetD3D12Device2();
-            // Note: renderdoc frame capture fails if any interface but IID_ID3D12PipelineState is requested
-            HRESULT hr = pd3d12Device2->CreatePipelineState(&streamDesc, __uuidof(ID3D12PipelineState), IID_PPV_ARGS_Helper(&m_pd3d12PSO));
-            if (FAILED(hr))
-                LOG_ERROR_AND_THROW("Failed to create pipeline state");
-            if (pPSOCacheD3D12 != nullptr)
-                pPSOCacheD3D12->StorePipeline(CacheName.c_str(), m_pd3d12PSO);
-        }
+        m_pd3d12PSO = LoadOrCreatePipeline(
+            CreateInfo.pPSOCache, *m_RootSig, ShaderStages, &GraphicsPipeline,
+            [&](PipelineStateCacheD3D12Impl& Cache, const wchar_t* Name) {
+                return Cache.LoadPipeline(Name, streamDesc);
+            },
+            [&](REFIID IID, void** ppPSO) {
+                return m_pDevice->GetD3D12Device2()->CreatePipelineState(&streamDesc, IID, ppPSO);
+            });
     }
 #endif // D3D12_H_HAS_MESH_SHADER
     else
@@ -942,22 +922,16 @@ void PipelineStateD3D12Impl::InitializePipeline(const ComputePipelineStateCreate
     d3d12PSODesc.pRootSignature = m_RootSig->GetD3D12RootSignature();
 
     // Try to load from the cache
-    const std::wstring                 WName          = WidenString(m_Desc.Name);
-    PipelineStateCacheD3D12Impl* const pPSOCacheD3D12 = ClassPtrCast<PipelineStateCacheD3D12Impl>(CreateInfo.pPSOCache);
-    const std::wstring                 CacheName      = pPSOCacheD3D12 ? GetPipelineCacheName(*m_RootSig, ShaderStages) : std::wstring{};
-    if (pPSOCacheD3D12 != nullptr)
-        m_pd3d12PSO = pPSOCacheD3D12->LoadComputePipeline(CacheName.c_str(), d3d12PSODesc);
-    if (!m_pd3d12PSO)
-    {
-        // Note: renderdoc frame capture fails if any interface but IID_ID3D12PipelineState is requested
-        HRESULT hr = pd3d12Device->CreateComputePipelineState(&d3d12PSODesc, __uuidof(ID3D12PipelineState), IID_PPV_ARGS_Helper(&m_pd3d12PSO));
-        if (FAILED(hr))
-            LOG_ERROR_AND_THROW("Failed to create pipeline state");
+    const std::wstring WName = WidenString(m_Desc.Name);
 
-        // Add to the cache
-        if (pPSOCacheD3D12 != nullptr)
-            pPSOCacheD3D12->StorePipeline(CacheName.c_str(), m_pd3d12PSO);
-    }
+    m_pd3d12PSO = LoadOrCreatePipeline(
+        CreateInfo.pPSOCache, *m_RootSig, ShaderStages, nullptr,
+        [&](PipelineStateCacheD3D12Impl& Cache, const wchar_t* Name) {
+            return Cache.LoadComputePipeline(Name, d3d12PSODesc);
+        },
+        [&](REFIID IID, void** ppPSO) {
+            return pd3d12Device->CreateComputePipelineState(&d3d12PSODesc, IID, ppPSO);
+        });
 
     if (!WName.empty())
     {

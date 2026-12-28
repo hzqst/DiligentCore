@@ -1,5 +1,5 @@
 /*
- *  Copyright 2019-2022 Diligent Graphics LLC
+ *  Copyright 2026 Diligent Graphics LLC
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -24,4 +24,41 @@
  *  of the possibility of such damages.
  */
 
-#include "DiligentCore/Graphics/GraphicsTools/interface/XXH128Hasher.hpp"
+#pragma once
+
+#include <limits>
+
+#include "WebGPUDefinitions.hpp"
+#include "DebugUtilities.hpp"
+
+#if PLATFORM_WEB
+#    include <emscripten.h>
+#endif
+
+namespace Diligent
+{
+
+// The instance must enable TimedWaitAny. Browser callers must also enter Wasm
+// through a suspension-capable Asyncify/JSPI entry point.
+inline bool WaitForWebGPUFuture(WGPUInstance Instance, WGPUFuture Future)
+{
+#if PLATFORM_WEB
+    if (!emscripten_has_asyncify())
+    {
+        LOG_ERROR_MESSAGE("Blocking WebGPU waits require Asyncify or JSPI on the Web. Use non-blocking synchronization methods.");
+        return false;
+    }
+#endif
+
+    WGPUFutureWaitInfo WaitInfo{};
+    WaitInfo.future             = Future;
+    const WGPUWaitStatus Status = wgpuInstanceWaitAny(Instance, 1, &WaitInfo, (std::numeric_limits<uint64_t>::max)());
+    if (Status != WGPUWaitStatus_Success || !WaitInfo.completed)
+    {
+        LOG_ERROR_MESSAGE("Failed to wait for WebGPU operation (status ", static_cast<int>(Status), "). The instance must enable TimedWaitAny.");
+        return false;
+    }
+    return true;
+}
+
+} // namespace Diligent

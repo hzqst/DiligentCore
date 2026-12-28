@@ -1,5 +1,5 @@
 /*
- *  Copyright 2019-2024 Diligent Graphics LLC
+ *  Copyright 2019-2026 Diligent Graphics LLC
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -28,6 +28,15 @@
 #include "PlatformDebug.hpp"
 #include "DebugUtilities.hpp"
 
+#include <algorithm>
+#include <thread>
+
+#if PLATFORM_WEB
+#    include <emscripten.h>
+#else
+#    include <chrono>
+#endif
+
 namespace Diligent
 {
 
@@ -52,6 +61,30 @@ TestingEnvironment::TestingEnvironment()
     PlatformDebug::SetBreakOnError(false);
 }
 
+void TestingEnvironment::YieldExecution(Uint32 SleepTimeMs)
+{
+#if PLATFORM_WEB
+    emscripten_sleep(SleepTimeMs);
+#else
+    if (SleepTimeMs == 0)
+        std::this_thread::yield();
+    else
+        std::this_thread::sleep_for(std::chrono::milliseconds{SleepTimeMs});
+#endif
+}
+
+Uint32 TestingEnvironment::GetTestThreadCount(Uint32 RequestedCount, Uint32 ReservedThreadCount)
+{
+#if PLATFORM_WEB
+    const Uint32 MaxThreads = std::max(1u, std::thread::hardware_concurrency()) * 4;
+    VERIFY_EXPR(ReservedThreadCount < MaxThreads);
+    return std::min(RequestedCount, MaxThreads - ReservedThreadCount);
+#else
+    (void)ReservedThreadCount;
+    return RequestedCount;
+#endif
+}
+
 void TestingEnvironment::MessageCallback(DEBUG_MESSAGE_SEVERITY Severity,
                                          const Char*            Message,
                                          const char*            Function,
@@ -63,7 +96,7 @@ void TestingEnvironment::MessageCallback(DEBUG_MESSAGE_SEVERITY Severity,
     {
         if (m_NumAllowedErrors == 0)
         {
-            ADD_FAILURE() << "Unexpected error";
+            ADD_FAILURE() << "Unexpected error: " << Message;
         }
         else
         {

@@ -63,6 +63,10 @@ float BoolToFloat( bool b )
 
 #define MATRIX_ELEMENT(mat, row, col) mat[row][col]
 
+// Read-only access to rows and columns. HLSL indexes matrices by row.
+#define MATRIX_ROW(mat, row)    ((mat)[row])
+#define MATRIX_COLUMN(mat, col) (transpose(mat)[col])
+
 float4x4 MatrixFromRows(float4 row0, float4 row1, float4 row2, float4 row3)
 {
     return float4x4(row0, row1, row2, row3);
@@ -80,6 +84,9 @@ float2x2 MatrixFromRows(float2 row0, float2 row1)
 
 #if defined(VULKAN) && defined(DXCOMPILER)
 #   define VK_IMAGE_FORMAT(format) [[vk::image_format(format)]]
+#elif defined(GLSLANG) && (defined(VULKAN) || defined(WEBGPU))
+#   define format_r11g11b10f format_r11fg11fb10f
+#   define VK_IMAGE_FORMAT(format) [[spv::format_##format]]
 #else
 #   define VK_IMAGE_FORMAT(format)
 #endif

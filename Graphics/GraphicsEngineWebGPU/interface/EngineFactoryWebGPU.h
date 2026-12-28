@@ -96,6 +96,9 @@ DILIGENT_BEGIN_INTERFACE(IEngineFactoryWebGPU, IEngineFactory)
     ///
     /// \param [out] ppSwapChain    - Address of the memory location where pointer to the new
     ///                               swap chain will be written.
+    ///
+    /// \remarks On the web, an RGBA16Float canvas interprets the application's output in the
+    ///          Display P3 color space and uses extended tone mapping.
     VIRTUAL void METHOD(CreateSwapChainWebGPU)(THIS_
                                               IRenderDevice*               pDevice,
                                               IDeviceContext*              pImmediateContext,
@@ -104,6 +107,10 @@ DILIGENT_BEGIN_INTERFACE(IEngineFactoryWebGPU, IEngineFactory)
                                               ISwapChain**                 ppSwapChain) PURE;
 
     /// Attaches to existing WebGPU render device, adapter and instance.
+
+    /// The instance must enable WGPUInstanceFeatureName_TimedWaitAny to use blocking
+    /// fence, device-idle, or GPU pipeline-compilation waits. Non-blocking operation
+    /// does not require this feature. Browser waits also require Asyncify or JSPI.
 
     /// \param [in] wgpuInstance     - pointer to the native WebGPU instance.
     /// \param [in] wgpuAdapter      - pointer to the native WebGPU adapter.

@@ -26,7 +26,12 @@
 
 #include "pch.h"
 
+#if PLATFORM_WEB
+#    include <emscripten.h>
+#endif
+
 #include "PipelineStateWebGPUImpl.hpp"
+#include "WebGPUAsync.hpp"
 #include "RenderDeviceWebGPUImpl.hpp"
 #include "ShaderWebGPUImpl.hpp"
 #include "RenderPassWebGPUImpl.hpp"
@@ -407,6 +412,7 @@ struct PipelineStateWebGPUImpl::AsyncPipelineBuilder : public ObjectBase<IObject
         Completed
     };
     std::atomic<CallbackStatus> Status{CallbackStatus::NotStarted};
+    WGPUFuture                  Future{};
 
     AsyncPipelineBuilder(IReferenceCounters* pRefCounters,
                          TShaderStages&&     _ShaderStages) :
@@ -701,14 +707,14 @@ void PipelineStateWebGPUImpl::InitializeWebGPURenderPipeline(const TShaderStages
     {
         // The reference will be released from the callback.
         AsyncBuilder->AddRef();
-        wgpuDeviceCreateRenderPipelineAsync(m_pDevice->GetWebGPUDevice(), &wgpuRenderPipelineDesc,
-                                            {
-                                                nullptr,
-                                                WGPUCallbackMode_AllowSpontaneous,
-                                                AsyncPipelineBuilder::CreateRenderPipelineCallback,
-                                                AsyncBuilder,
-                                                nullptr,
-                                            });
+        AsyncBuilder->Future = wgpuDeviceCreateRenderPipelineAsync(m_pDevice->GetWebGPUDevice(), &wgpuRenderPipelineDesc,
+                                                                   {
+                                                                       nullptr,
+                                                                       WGPUCallbackMode_AllowSpontaneous,
+                                                                       AsyncPipelineBuilder::CreateRenderPipelineCallback,
+                                                                       AsyncBuilder,
+                                                                       nullptr,
+                                                                   });
     }
     else
     {
@@ -749,14 +755,14 @@ void PipelineStateWebGPUImpl::InitializeWebGPUComputePipeline(const TShaderStage
     {
         // The reference will be released from the callback.
         AsyncBuilder->AddRef();
-        wgpuDeviceCreateComputePipelineAsync(m_pDevice->GetWebGPUDevice(), &wgpuComputePipelineDesc,
-                                             {
-                                                 nullptr,
-                                                 WGPUCallbackMode_AllowSpontaneous,
-                                                 AsyncPipelineBuilder::CreateComputePipelineCallback,
-                                                 AsyncBuilder,
-                                                 nullptr,
-                                             });
+        AsyncBuilder->Future = wgpuDeviceCreateComputePipelineAsync(m_pDevice->GetWebGPUDevice(), &wgpuComputePipelineDesc,
+                                                                    {
+                                                                        nullptr,
+                                                                        WGPUCallbackMode_AllowSpontaneous,
+                                                                        AsyncPipelineBuilder::CreateComputePipelineCallback,
+                                                                        AsyncBuilder,
+                                                                        nullptr,
+                                                                    });
     }
     else
     {
@@ -766,10 +772,30 @@ void PipelineStateWebGPUImpl::InitializeWebGPUComputePipeline(const TShaderStage
     }
 }
 
+#if PLATFORM_WEB
+static bool YieldForCPUCompilation()
+{
+    if (!emscripten_has_asyncify())
+    {
+        LOG_ERROR_MESSAGE("IPipelineState::GetStatus(true) requires Asyncify or JSPI on the Web. Poll GetStatus(false) instead.");
+        return false;
+    }
+
+    emscripten_sleep(1);
+    return true;
+}
+#endif
+
 PIPELINE_STATE_STATUS PipelineStateWebGPUImpl::GetStatus(bool WaitForCompletion)
 {
-    // Check the status of asynchronous tasks
+    // Check the status of asynchronous tasks.
+#if PLATFORM_WEB
+    PIPELINE_STATE_STATUS Status = TPipelineStateBase::GetStatus(false);
+    while (WaitForCompletion && Status == PIPELINE_STATE_STATUS_COMPILING && YieldForCPUCompilation())
+        Status = TPipelineStateBase::GetStatus(false);
+#else
     PIPELINE_STATE_STATUS Status = TPipelineStateBase::GetStatus(WaitForCompletion);
+#endif
     if (Status != PIPELINE_STATE_STATUS_READY)
     {
         if (Status == PIPELINE_STATE_STATUS_FAILED && m_AsyncBuilder)
@@ -780,14 +806,6 @@ PIPELINE_STATE_STATUS PipelineStateWebGPUImpl::GetStatus(bool WaitForCompletion)
 
     if (m_AsyncBuilder)
     {
-#if PLATFORM_WEB
-        if (WaitForCompletion)
-        {
-            LOG_ERROR_MESSAGE("Waiting for asynchronous pipeline initialization is not supported on the Web");
-            WaitForCompletion = false;
-        }
-#endif
-
         do
         {
             AsyncPipelineBuilder::CallbackStatus CallbackStatus = m_AsyncBuilder->Status.load();
@@ -829,8 +847,10 @@ PIPELINE_STATE_STATUS PipelineStateWebGPUImpl::GetStatus(bool WaitForCompletion)
                     UNEXPECTED("Unexpected status");
             }
 
-            // Note: DeviceTick() when WaitForCompletion == true is not required here since we use
-            //       WGPUCallbackMode_AllowSpontaneous callback mode.
+            if (WaitForCompletion && m_AsyncBuilder &&
+                m_AsyncBuilder->Status.load() == AsyncPipelineBuilder::CallbackStatus::InProgress &&
+                !WaitForWebGPUFuture(m_pDevice->GetWebGPUInstance(), m_AsyncBuilder->Future))
+                break;
 
         } while (WaitForCompletion && m_AsyncBuilder);
 

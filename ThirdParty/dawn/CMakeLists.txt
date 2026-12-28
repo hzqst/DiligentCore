@@ -10,7 +10,7 @@ FetchContent_DeclareShallowGit(
     dawn
     GIT_REPOSITORY  https://github.com/DiligentGraphics/dawn.git
     # Work around the MSVC x86 queue serial return miscompilation.
-    GIT_TAG         msvc-x86-queue-serial-fix
+    GIT_TAG         msvc-x86-queue-serial-fix2
     GIT_SUBMODULES  "${DAWN_SUBMODULES}"
 )
 
@@ -34,12 +34,7 @@ endif()
 set(TINT_BUILD_WGSL_WRITER ON CACHE BOOL "" FORCE)
 set(TINT_BUILD_WGSL_READER ON CACHE BOOL "" FORCE)
 set(TINT_BUILD_IR_BINARY  OFF CACHE BOOL "" FORCE)
-if (PLATFORM_WEB)
-    set(TINT_BUILD_HLSL_WRITER OFF CACHE BOOL "" FORCE)
-else()
-    set(TINT_BUILD_HLSL_WRITER ON CACHE BOOL "" FORCE)
-endif()
-
+set(TINT_BUILD_HLSL_WRITER     OFF CACHE BOOL "" FORCE)
 set(TINT_BUILD_GLSL_WRITER     OFF CACHE BOOL "" FORCE)
 set(TINT_BUILD_MSL_WRITER      OFF CACHE BOOL "" FORCE)
 set(TINT_BUILD_SPV_WRITER      OFF CACHE BOOL "" FORCE)
@@ -59,16 +54,25 @@ set(DAWN_USE_WAYLAND              OFF CACHE BOOL "" FORCE)
 
 set(DAWN_ENABLE_VULKAN     OFF CACHE BOOL "" FORCE)
 set(DAWN_ENABLE_D3D11      OFF CACHE BOOL "" FORCE)
+set(DAWN_ENABLE_D3D12      OFF CACHE BOOL "" FORCE)
 set(DAWN_ENABLE_DESKTOP_GL OFF CACHE BOOL "" FORCE)
 set(DAWN_ENABLE_OPENGLES   OFF CACHE BOOL "" FORCE)
-if (PLATFORM_WEB)
-    set(DAWN_ENABLE_D3D12 OFF CACHE BOOL "" FORCE)
-else()
-    set(DAWN_ENABLE_D3D12 ON CACHE BOOL "" FORCE)
+set(DAWN_ENABLE_METAL      OFF CACHE BOOL "" FORCE)
+set(DAWN_ENABLE_NULL       OFF CACHE BOOL "" FORCE)
+if (PLATFORM_WIN32)
+    set(DAWN_ENABLE_D3D12      ON CACHE BOOL "" FORCE)
+    set(TINT_BUILD_HLSL_WRITER ON CACHE BOOL "" FORCE)
+elseif(PLATFORM_MACOS)
+    set(DAWN_ENABLE_METAL     ON CACHE BOOL "" FORCE)
+    set(TINT_BUILD_MSL_WRITER ON CACHE BOOL "" FORCE)
+elseif(PLATFORM_LINUX)
+    # Use the null device for serialization. Dawn Native references Tint bindings that are only
+    # defined when a backend writer is built, so enable the HLSL writer as on Windows.
+    set(DAWN_ENABLE_NULL       ON CACHE BOOL "" FORCE)
+    set(TINT_BUILD_HLSL_WRITER ON CACHE BOOL "" FORCE)
 endif()
 
 set(DAWN_USE_GLFW                OFF CACHE BOOL "" FORCE)
-set(DAWN_ENABLE_NULL             OFF CACHE BOOL "" FORCE)
 set(DAWN_USE_WINDOWS_UI          OFF CACHE BOOL "" FORCE)
 set(DAWN_ENABLE_SPIRV_VALIDATION OFF CACHE BOOL "" FORCE)
 

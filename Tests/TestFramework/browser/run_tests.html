@@ -1,0 +1,62 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Diligent Core tests</title>
+<canvas id="canvas" width="512" height="512"></canvas>
+<script type="module">
+const config = CONFIG_JSON;
+
+// Synchronous reports keep per-test output visible even if a later native call
+// blocks the browser, and ensure the final report arrives before runtime shutdown.
+function post(path, data) {
+    const request = new XMLHttpRequest();
+    request.open("POST", path, false);
+    request.setRequestHeader("Content-Type", "application/json");
+    request.send(JSON.stringify(data));
+}
+const log = (...args) => post("/log", {text: args.join(" ")});
+let reported = false;
+function fail(error) {
+    if (!reported) {
+        reported = true;
+        post("/result", {fatal: String(error?.stack || error?.message || error)});
+    }
+}
+window.addEventListener("error", event => fail(event.error || event.message));
+window.addEventListener("unhandledrejection", event => fail(event.reason));
+
+try {
+    if (!crossOriginIsolated || typeof SharedArrayBuffer === "undefined")
+        throw new Error("The test server must enable cross-origin isolation for pthreads.");
+    if (typeof WebAssembly.Suspending !== "function")
+        throw new Error("The browser must support JSPI.");
+    log("Browser:", navigator.userAgent);
+    log("CPU count:", navigator.hardwareConcurrency);
+
+    globalThis.Module = {
+        canvas: document.getElementById("canvas"),
+        arguments: config.arguments,
+        locateFile: name => new URL("/module/" + name, location.href).href,
+        print: log,
+        printErr: log,
+        onAbort: fail,
+        onExit(code) {
+            if (reported) return;
+            try {
+                const xml = Module.FS.readFile("/results.xml", {encoding: "utf8"});
+                reported = true;
+                post("/result", {code, xml});
+            } catch (error) { fail(error); }
+        },
+    };
+    if (config.mode === "wgpu") {
+        const {initializeWebGPUTest} = await import("/webgpu.mjs");
+        await initializeWebGPUTest(Module, {log, fail, isReported: () => reported});
+    }
+    const script = document.createElement("script");
+    script.src = "/module/" + encodeURIComponent(config.module);
+    script.onerror = () => fail("Unable to load the test module.");
+    document.body.appendChild(script);
+} catch (error) {
+    fail(error);
+}
+</script>

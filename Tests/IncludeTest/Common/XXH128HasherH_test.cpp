@@ -1,5 +1,5 @@
 /*
- *  Copyright 2024 Diligent Graphics LLC
+ *  Copyright 2019-2022 Diligent Graphics LLC
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -24,36 +24,4 @@
  *  of the possibility of such damages.
  */
 
-#pragma once
-
-#include <unordered_map>
-
-#include "ParsingTools.hpp"
-#include "GraphicsTypes.h"
-#include "HashUtils.hpp"
-
-namespace Diligent
-{
-
-namespace Parsing
-{
-
-/// Parses HLSL source code and extracts image formats from RWTexture comments, for example:
-/// HLSL:
-///     RWTexture2D<unorm float4 /*format=rgba8*/> g_Tex2D;
-///     RWTexture3D</*format=rg16f*/ float2>       g_Tex3D;
-/// Output:
-///     {
-///         {"g_Tex2D", TEX_FORMAT_RGBA8_UNORM},
-///         {"g_Tex3D", TEX_FORMAT_RG16_FLOAT}
-///		}
-///
-/// \param[in] HLSLSource - HLSL source code.
-/// \return A map containing image formats extracted from RWTexture comments.
-///
-/// \remarks	Only texture declarations in global scope are processed.
-std::unordered_map<HashMapStringKey, TEXTURE_FORMAT> ExtractGLSLImageFormatsFromHLSL(const std::string& HLSLSource);
-
-} // namespace Parsing
-
-} // namespace Diligent
+#include "DiligentCore/Common/interface/XXH128Hasher.hpp"

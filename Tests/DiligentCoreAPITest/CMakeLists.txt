@@ -1,7 +1,7 @@
 cmake_minimum_required (VERSION 3.17...3.22)
 
 if (PLATFORM_WEB)
-    set(CMAKE_EXECUTABLE_SUFFIX ".html")
+    set(CMAKE_EXECUTABLE_SUFFIX ".js")
 endif()
 
 project(DiligentCoreAPITest)
@@ -107,9 +107,27 @@ get_supported_backends(ENGINE_LIBRARIES)
 
 if (PLATFORM_WEB)  
     set(RESOURCE_PATH "${PROJECT_SOURCE_DIR}/assets/")
-    set(HTML_TEMPLATE_FILE ${PROJECT_SOURCE_DIR}/resources/emscripten_template.html)      
-    target_link_options(DiligentCoreAPITest PRIVATE "SHELL: -s SINGLE_FILE -s ALLOW_MEMORY_GROWTH=1 --preload-file '${RESOURCE_PATH}@'")      
-    target_link_options(DiligentCoreAPITest PRIVATE "SHELL: --shell-file '${HTML_TEMPLATE_FILE}'") 
+    # Test polling loops yield to the browser in both WebGL and WebGPU builds.
+    # Keep invoke_* wrappers synchronous: libc++ calls them from static constructors
+    # before the runtime enters main() through WebAssembly.promising.
+    target_link_options(DiligentCoreAPITest PRIVATE "-sJSPI=1" "-sASYNCIFY_IGNORE_INDIRECT=1")
+    if(WEBGPU_SUPPORTED)
+        set(DEFAULT_TEST_MODE "wgpu")
+    else()
+        set(DEFAULT_TEST_MODE "gl")
+    endif()
+    # Load the generated script only after the browser has created the WebGPU device.
+    configure_file(resources/emscripten_template.html.in ${CMAKE_CURRENT_BINARY_DIR}/DiligentCoreAPITest.html @ONLY)
+    # Keep Wasm separate so Chrome does not need to parse a large embedded binary.
+    # Preload enough workers for tests that create four threads per CPU, plus the
+    # shader compilation pool. Synchronous thread joins cannot start new workers.
+    target_link_options(DiligentCoreAPITest PRIVATE
+        "SHELL: -s ALLOW_MEMORY_GROWTH=1 --preload-file '${RESOURCE_PATH}@'"
+        "-sPTHREAD_POOL_SIZE=Math.max(4,navigator.hardwareConcurrency)*5"
+        "-sSTACK_SIZE=8388608"
+        "-sEXIT_RUNTIME=1"
+        "-sEXPORTED_RUNTIME_METHODS=FS"
+    )
 endif()
 
 target_link_libraries(DiligentCoreAPITest

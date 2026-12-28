@@ -18,7 +18,8 @@ android {
         externalNativeBuild {
             cmake {
                 arguments '-DANDROID_STL=c++_static',
-						  '-DDILIGENT_NO_FORMAT_VALIDATION=ON'
+                          '-DDILIGENT_NO_FORMAT_VALIDATION=ON',
+                          '-DDILIGENT_CLANG_COMPILE_OPTIONS=-Werror'
             }
         }
     }
@@ -31,7 +32,7 @@ android {
         }
     }
 
-    ndkVersion "27.0.12077973"
+    ndkVersion (System.getenv('ANDROID_NDK_VERSION') ?: '30.0.16248370')
 
     externalNativeBuild {
         cmake {

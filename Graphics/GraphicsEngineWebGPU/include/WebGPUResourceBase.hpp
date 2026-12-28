@@ -1,5 +1,5 @@
 /*
- *  Copyright 2024 Diligent Graphics LLC
+ *  Copyright 2024-2026 Diligent Graphics LLC
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -49,6 +49,7 @@ public:
         WebGPUResourceBase&                Resource;
         WebGPUBufferWrapper                wgpuBuffer;
         RefCntAutoPtr<SyncPointWebGPUImpl> pSyncPoint = {};
+        Uint64                             ReadbackId = 0;
     };
 
     WebGPUResourceBase(IDeviceObject& Owner, size_t MaxPendingBuffers);
@@ -59,9 +60,15 @@ public:
     void FlushPendingWrites(StagingBufferInfo& Buffer);
     void ProcessAsyncReadback(StagingBufferInfo& Buffer);
 
+    Uint64 GetNextReadbackId() const { return m_LastSubmittedReadbackId + 1; }
+    bool   HasSuccessfulReadback(Uint64 ReadbackId) const { return m_LastSuccessfulReadbackId >= ReadbackId; }
+
 protected:
     void* Map(MAP_TYPE MapType, Uint64 Offset);
     void  Unmap();
+
+    // A null source marks a failed staging readback.
+    void CompleteReadback(Uint64 ReadbackId, const void* pData);
 
 private:
     StagingBufferInfo* FindStagingWriteBuffer(WGPUDevice wgpuDevice);
@@ -79,6 +86,10 @@ private:
     MapState m_MapState = MapState::None;
 
     std::vector<StagingBufferInfo> m_StagingBuffers;
+
+    Uint64 m_LastSubmittedReadbackId  = 0;
+    Uint64 m_LastCompletedReadbackId  = 0;
+    Uint64 m_LastSuccessfulReadbackId = 0;
 
     static constexpr size_t MappedRangeAlignment = 4;
 

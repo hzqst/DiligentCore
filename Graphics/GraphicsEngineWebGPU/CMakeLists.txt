@@ -33,6 +33,7 @@ set(INCLUDE
     include/SyncPointWebGPU.hpp
     include/TextureViewWebGPUImpl.hpp
     include/TextureWebGPUImpl.hpp
+    include/WebGPUAsync.hpp
     include/WebGPUDefinitions.hpp
     include/WebGPUObjectWrappers.hpp
     include/WebGPUTypeConversions.hpp
@@ -153,10 +154,11 @@ PUBLIC
 target_link_libraries(Diligent-GraphicsEngineWebGPU-shared
 PRIVATE
     Diligent-BuildSettings 
-    Diligent-GraphicsEngineWebGPU-static
 PUBLIC
     Diligent-GraphicsEngineWebGPUInterface
 )
+
+target_link_whole_archive(Diligent-GraphicsEngineWebGPU-shared Diligent-GraphicsEngineWebGPU-static)
 
 if(PLATFORM_WIN32)
     # Do not add 'lib' prefix when building with MinGW
