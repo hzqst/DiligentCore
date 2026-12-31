@@ -31,6 +31,7 @@
 #include "DeviceContextVkImpl.hpp"
 #include "TextureVkImpl.hpp"
 #include "VulkanTypeConversions.hpp"
+#include "VulkanUtilities/Debug.hpp"
 #include "EngineMemory.h"
 #include "GraphicsAccessories.hpp"
 
@@ -793,23 +794,38 @@ void SwapChainVkImpl::Present(Uint32 SyncInterval)
             PresentInfo.pSwapchains     = &m_VkSwapChain;
             PresentInfo.pImageIndices   = &m_BackBufferIndex;
             PresentInfo.pResults        = &Result;
+
+            VkResult QueueResult = VK_SUCCESS;
             pDeviceVk->LockCmdQueueAndRun(
                 pImmediateCtxVk->GetCommandQueueId(),
-                [&PresentInfo](ICommandQueueVk* pCmdQueueVk) //
+                [&PresentInfo, &QueueResult](ICommandQueueVk* pCmdQueueVk) //
                 {
-                    pCmdQueueVk->Present(PresentInfo);
+                    QueueResult = pCmdQueueVk->Present(PresentInfo);
                 } //
             );
+            // pResults may not be written if the entire operation failed, e.g. because the device is lost
+            if (QueueResult < 0)
+                Result = QueueResult;
         }
 
-        if (Result == VK_SUBOPTIMAL_KHR || Result == VK_ERROR_OUT_OF_DATE_KHR)
+        if (Result == VK_ERROR_DEVICE_LOST)
         {
+            // Recreating the swap chain can't help. Release the buffers and do not acquire images any more.
+            LOG_ERROR_MESSAGE("Failed to present the swap chain image: the device is lost");
+            HandleUpdateFailure(pImmediateCtxVk);
+        }
+        else if (Result != VK_SUCCESS)
+        {
+            if (Result != VK_SUBOPTIMAL_KHR && Result != VK_ERROR_OUT_OF_DATE_KHR)
+            {
+                // The image may not have been returned to the presentation engine, and the draw complete semaphore
+                // may still be signaled. Recreating the swap chain replaces both, as well as a lost surface.
+                LOG_WARNING_MESSAGE("Failed to present the swap chain image (", VulkanUtilities::VkResultToString(Result),
+                                    "). The swap chain will be recreated.");
+            }
+
             if (RecreateVulkanSwapchain(pImmediateCtxVk))
                 m_SemaphoreIndex = m_SwapChainDesc.BufferCount - 1; // To start with 0 index when acquire next image
-        }
-        else
-        {
-            DEV_CHECK_ERR(Result == VK_SUCCESS, "Present failed");
         }
     }
 
