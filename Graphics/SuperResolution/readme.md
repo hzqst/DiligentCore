@@ -10,11 +10,18 @@ at factory creation time based on the render device type.
 | Variant              | Type     | Graphics API        | Description                                                      |
 |----------------------|----------|---------------------|------------------------------------------------------------------|
 | NVIDIA DLSS          | Temporal | D3D11, D3D12, Vulkan| Deep-learning based temporal upscaler via NVIDIA NGX SDK         |
-| Microsoft DirectSR   | Temporal | D3D12               | Windows built-in temporal upscaler via DirectSR API              |
+| Microsoft DirectSR   | Temporal | D3D12               | Windows built-in temporal upscaler via DirectSR API, disabled by default (see [DirectSR](#directsr)) |
 | AMD FSR (FFX)        | Temporal | D3D12, Vulkan       | FSR 4 or FSR 3.1 via the AMD FSR SDK, Windows x64 (see [AMD FSR](#amd-fsr)) |
 | AMD FSR              | Spatial  | All                 | Shader-based spatial upscaler (Edge Adaptive Upsampling + Contrast Adaptive Sharpening) |
 | Apple MetalFX Spatial| Spatial  | Metal               | Hardware-accelerated spatial upscaler via MetalFX framework      |
 | Apple MetalFX Temporal| Temporal| Metal               | Hardware-accelerated temporal upscaler via MetalFX framework     |
+
+### DirectSR
+
+DirectSR is disabled by default. Set the `DILIGENT_NO_DSR` CMake option to `OFF` to enable it.
+
+DirectSR uses a preview version of `D3D12Core.dll`, which requires Developer Mode to be enabled in Windows. Applications
+that ship this version can't use Direct3D12 on other systems, and may fail to create a Vulkan swap chain.
 
 ## Spatial vs Temporal Upscaling
 
