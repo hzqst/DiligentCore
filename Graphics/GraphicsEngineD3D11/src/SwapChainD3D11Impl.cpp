@@ -58,7 +58,24 @@ SwapChainD3D11Impl::SwapChainD3D11Impl(IReferenceCounters*       pRefCounters,
 {
     ID3D11Device* pd3d11Device = pRenderDeviceD3D11->GetD3D11Device();
     CreateDXGISwapChain(pd3d11Device);
-    CreateRTVandDSV();
+
+    try
+    {
+        CreateRTVandDSV();
+    }
+    catch (...)
+    {
+        // D3D11 defers destruction of the swap chain. Release it and flush the context now, otherwise
+        // another swap chain can't be created for the same window (see UpdateSwapChain()).
+        m_pRenderTargetView.Release();
+        m_pDepthStencilView.Release();
+        // A swap chain must be in windowed mode when it is released
+        if (m_FSDesc.Fullscreen)
+            m_pSwapChain->SetFullscreenState(FALSE, nullptr);
+        m_pSwapChain.Release();
+        pDeviceContextD3D11->Flush();
+        throw;
+    }
 }
 
 SwapChainD3D11Impl::~SwapChainD3D11Impl()
@@ -237,6 +254,8 @@ void SwapChainD3D11Impl::UpdateSwapChain(bool CreateNew)
             }
 
             CreateRTVandDSV();
+            // Resize() may have been called and may have failed while the swap chain was being updated
+            m_UpdateFailed = false;
         }
         catch (const std::runtime_error&)
         {

@@ -76,6 +76,9 @@ SwapChainD3D12Impl::SwapChainD3D12Impl(IReferenceCounters*       pRefCounters,
         // otherwise another swap chain can't be created for the same window.
         m_pBackBufferRTV.clear();
         m_pDepthBufferDSV.Release();
+        // IdleGPU() releases all stale resources, including those used by the commands that have not been
+        // submitted yet, so the context must be flushed first.
+        pDeviceContextD3D12->Flush();
         pRenderDeviceD3D12->IdleGPU();
         throw;
     }
@@ -262,6 +265,8 @@ void SwapChainD3D12Impl::UpdateSwapChain(bool CreateNew)
             }
 
             InitBuffersAndViews();
+            // Resize() may have been called and may have failed while the swap chain was being updated
+            m_UpdateFailed = false;
         }
         catch (const std::runtime_error&)
         {

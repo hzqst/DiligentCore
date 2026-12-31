@@ -60,6 +60,8 @@ SwapChainVkImpl::SwapChainVkImpl(IReferenceCounters*  pRefCounters,
         AcquireNextImage(pDeviceContextVk);
         // Note that the image may be immediately out of date.
         // https://github.com/DiligentGraphics/DiligentCore/issues/632
+        if (m_UpdateFailed)
+            LOG_ERROR_AND_THROW("Failed to initialize the first swap chain image");
 
         FenceDesc FenceCI;
         FenceCI.Name = "Swap chain frame complete fence";
@@ -170,6 +172,9 @@ void SwapChainVkImpl::CreateSurface()
 #    endif
 #endif
 
+    // The handle is undefined if the surface could not be created
+    if (err != VK_SUCCESS)
+        m_VkSurface = VK_NULL_HANDLE;
     CHECK_VK_ERROR_AND_THROW(err, "Failed to create OS-specific surface");
 
     if (RefCntAutoPtr<IDeviceContext> pContext = m_wpDeviceContext.Lock())
@@ -180,6 +185,9 @@ void SwapChainVkImpl::CreateSurface()
         HardwareQueueIndex                     QueueFamilyIndex{CmdQueueVK.GetQueueFamilyIndex()};
         if (!PhysicalDevice.CheckPresentSupport(QueueFamilyIndex, m_VkSurface))
         {
+            // Do not keep the surface that can't be used
+            vkDestroySurfaceKHR(m_Instance->GetVkInstance(), m_VkSurface, NULL);
+            m_VkSurface = VK_NULL_HANDLE;
             LOG_ERROR_AND_THROW("Selected physical device does not support present capability.\n"
                                 "There could be few ways to mitigate this problem. One is to try to find another queue that supports present, but does not support graphics and compute capabilities."
                                 "Another way is to find another physical device that exposes queue family that supports present and graphics capability. Neither approach is currently implemented in Diligent Engine.");
@@ -674,8 +682,12 @@ VkResult SwapChainVkImpl::AcquireNextImage(DeviceContextVkImpl* pDeviceCtxVk)
 
     RefCntAutoPtr<ManagedSemaphore>& ImageAcquiredSemaphore = m_ImageAcquiredSemaphores[m_SemaphoreIndex];
 
-    VkResult res    = vkAcquireNextImageKHR(LogicalDevice.GetVkDevice(), m_VkSwapChain, UINT64_MAX, ImageAcquiredSemaphore->Get(), VK_NULL_HANDLE, &m_BackBufferIndex);
-    m_ImageAcquired = (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR);
+    // The index is undefined if the image could not be acquired
+    uint32_t ImageIndex = 0;
+    VkResult res        = vkAcquireNextImageKHR(LogicalDevice.GetVkDevice(), m_VkSwapChain, UINT64_MAX, ImageAcquiredSemaphore->Get(), VK_NULL_HANDLE, &ImageIndex);
+    m_ImageAcquired     = (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR);
+    if (m_ImageAcquired)
+        m_BackBufferIndex = ImageIndex;
 #if PLATFORM_APPLE
     if (res == VK_SUBOPTIMAL_KHR)
     {
@@ -694,11 +706,20 @@ VkResult SwapChainVkImpl::AcquireNextImage(DeviceContextVkImpl* pDeviceCtxVk)
             // Vulkan validation layers do not like uninitialized memory.
             // Clear back buffer first time we acquire it.
 
-            ITextureView* pRTV = GetCurrentBackBufferRTV();
-            ITextureView* pDSV = GetDepthBufferDSV();
-            pDeviceCtxVk->SetRenderTargets(1, &pRTV, pDSV, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-            pDeviceCtxVk->ClearRenderTarget(GetCurrentBackBufferRTV(), nullptr, RESOURCE_STATE_TRANSITION_MODE_VERIFY);
-            m_SwapChainImagesInitialized[m_BackBufferIndex] = true;
+            try
+            {
+                ITextureView* pRTV = GetCurrentBackBufferRTV();
+                ITextureView* pDSV = GetDepthBufferDSV();
+                pDeviceCtxVk->SetRenderTargets(1, &pRTV, pDSV, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                pDeviceCtxVk->ClearRenderTarget(GetCurrentBackBufferRTV(), nullptr, RESOURCE_STATE_TRANSITION_MODE_VERIFY);
+                m_SwapChainImagesInitialized[m_BackBufferIndex] = true;
+            }
+            catch (...)
+            {
+                // Creating the framebuffer may fail
+                HandleUpdateFailure(pDeviceCtxVk);
+                return VK_ERROR_INITIALIZATION_FAILED;
+            }
         }
         pDeviceCtxVk->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
     }
@@ -892,14 +913,26 @@ void SwapChainVkImpl::ReleaseSwapChainResources(DeviceContextVkImpl* pImmediateC
     // by the device context they are submitted to.
     m_ImageAcquiredSemaphores.clear();
     m_DrawCompleteSemaphores.clear();
-    m_SemaphoreIndex = 0;
-    m_ImageAcquired  = false;
+    m_SemaphoreIndex  = 0;
+    m_BackBufferIndex = 0;
+    m_ImageAcquired   = false;
 
     if (DestroyVkSwapChain)
     {
+        // Destroy the views and semaphores that have just been added to the release queues
+        pDeviceVk->IdleGPU();
+
         vkDestroySwapchainKHR(pDeviceVk->GetVkDevice(), m_VkSwapChain, NULL);
         m_VkSwapChain = VK_NULL_HANDLE;
     }
+}
+
+void SwapChainVkImpl::HandleUpdateFailure(DeviceContextVkImpl* pImmediateCtxVk)
+{
+    m_UpdateFailed = true;
+    LOG_ERROR("Failed to update the swap chain");
+    // Do not keep some of the buffers only
+    ReleaseSwapChainResources(pImmediateCtxVk, /*DestroyVkSwapChain*/ true);
 }
 
 bool SwapChainVkImpl::RecreateVulkanSwapchain(DeviceContextVkImpl* pImmediateCtxVk)
@@ -941,12 +974,9 @@ bool SwapChainVkImpl::RecreateVulkanSwapchain(DeviceContextVkImpl* pImmediateCtx
         CreateVulkanSwapChain();
         InitBuffersAndViews();
     }
-    catch (const std::runtime_error&)
+    catch (...)
     {
-        // Do not keep some of the buffers only
-        ReleaseSwapChainResources(pImmediateCtxVk, /*DestroyVkSwapChain*/ true);
-        m_UpdateFailed = true;
-        LOG_ERROR("Failed to recreate the swap chain");
+        HandleUpdateFailure(pImmediateCtxVk);
     }
 
     return !m_UpdateFailed;

@@ -85,6 +85,7 @@ protected:
             return;
 
         GPUTestingEnvironment* pEnv = GPUTestingEnvironment::GetInstance();
+        pEnv->GetDeviceContext()->Flush();
         pEnv->GetDeviceContext()->InvalidateState();
         m_pSwapChain.Release();
         pEnv->GetDeviceContext()->WaitForIdle();
@@ -186,6 +187,36 @@ TEST_F(SwapChainFailureTest, InvalidDepthFormat)
     RenderFrames();
 }
 
+TEST_F(SwapChainFailureTest, PendingCommands)
+{
+    if (IsVulkan())
+        GTEST_SKIP() << "Vulkan does not have to reject an invalid depth buffer format";
+
+    GPUTestingEnvironment* pEnv     = GPUTestingEnvironment::GetInstance();
+    IDeviceContext*        pContext = pEnv->GetDeviceContext();
+
+    BufferDesc BuffDesc;
+    BuffDesc.Name      = "Swap chain failure test buffer";
+    BuffDesc.Size      = 256;
+    BuffDesc.BindFlags = BIND_VERTEX_BUFFER;
+    RefCntAutoPtr<IBuffer> pSrcBuffer, pDstBuffer;
+    pEnv->GetDevice()->CreateBuffer(BuffDesc, nullptr, &pSrcBuffer);
+    pEnv->GetDevice()->CreateBuffer(BuffDesc, nullptr, &pDstBuffer);
+    ASSERT_NE(pSrcBuffer, nullptr);
+    ASSERT_NE(pDstBuffer, nullptr);
+    pContext->CopyBuffer(pSrcBuffer, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
+                         pDstBuffer, 0, BuffDesc.Size, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    // The buffer must be kept alive until the command is executed
+    pSrcBuffer.Release();
+
+    {
+        ErrorAllowance AllowErrors;
+        CreateSwapChain(TEX_FORMAT_RGBA8_UNORM);
+        EXPECT_EQ(m_pSwapChain, nullptr);
+    }
+    pContext->WaitForIdle();
+}
+
 TEST_F(SwapChainFailureTest, InvalidSize)
 {
     if (IsVulkan())
@@ -198,14 +229,34 @@ TEST_F(SwapChainFailureTest, InvalidSize)
         ErrorAllowance AllowErrors;
         // Exceeds the maximum texture dimension
         m_pSwapChain->Resize(kWidth * 1024, kHeight);
-        VerifyNoBuffers();
-        // The size is the same, but the swap chain must try again
-        m_pSwapChain->Resize(kWidth * 1024, kHeight);
-        VerifyNoBuffers();
     }
+    VerifyNoBuffers();
 
     m_pSwapChain->Resize(kWidth, kHeight);
     RenderFrames();
+}
+
+TEST_F(SwapChainFailureTest, RetrySameSize)
+{
+    if (IsVulkan())
+        GTEST_SKIP() << "A Vulkan swap chain can be recreated while its back buffers are referenced";
+
+    CreateSwapChain(TEX_FORMAT_D32_FLOAT);
+    ASSERT_NO_FATAL_FAILURE(RenderFrames());
+
+    // DXGI can't resize the buffers while there are references to them
+    RefCntAutoPtr<ITextureView> pBackBufferRTV{m_pSwapChain->GetCurrentBackBufferRTV()};
+    {
+        ErrorAllowance AllowErrors;
+        m_pSwapChain->Resize(kWidth * 2, kHeight);
+    }
+    VerifyNoBuffers();
+    pBackBufferRTV.Release();
+
+    // The size is the same, but the swap chain must try again
+    m_pSwapChain->Resize(kWidth * 2, kHeight);
+    ASSERT_NO_FATAL_FAILURE(RenderFrames());
+    EXPECT_EQ(m_pSwapChain->GetCurrentBackBufferRTV()->GetTexture()->GetDesc().Width, kWidth * 2);
 }
 
 TEST_F(SwapChainFailureTest, WindowInUse)
@@ -221,8 +272,9 @@ TEST_F(SwapChainFailureTest, WindowInUse)
     if (m_pSwapChain)
         GTEST_SKIP() << "The driver allows multiple swap chains for the same window";
 
-    // The failure must not affect the existing swap chain. In Vulkan, the validation layers
-    // report the surface when the instance is destroyed if the failed swap chain leaks it.
+    // The failure must not affect the existing swap chain.
+    // Note that the test can't detect the leak of the Vulkan surface by the failed swap chain: the validation
+    // layers only print it when the instance is destroyed, as the message callback has already been removed.
     m_pSwapChain = std::move(pFirstSwapChain);
     RenderFrames();
 }

@@ -95,6 +95,7 @@ private:
     bool     RecreateVulkanSwapchain(DeviceContextVkImpl* pImmediateCtxVk);
     void     ReleaseSwapChainResources(DeviceContextVkImpl* pImmediateCtxVk, bool DestroyVkSwapChain);
     void     DestroySwapChainAndSurface();
+    void     HandleUpdateFailure(DeviceContextVkImpl* pImmediateCtxVk);
     void     ThrottleFrameSubmission();
 
     const NativeWindow m_Window;

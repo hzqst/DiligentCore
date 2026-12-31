@@ -319,12 +319,13 @@ protected:
 
     virtual void DILIGENT_CALL_TYPE SetFullscreenMode(const DisplayModeAttribs& DisplayMode) override final
     {
-        if (m_pSwapChain)
+        // The swap chain is null if it could not be recreated. Try again with the new mode.
+        if (m_pSwapChain || m_UpdateFailed)
         {
             // If we are already in fullscreen mode, we need to switch to windowed mode first,
             // because a swap chain must be in windowed mode when it is released.
             // https://msdn.microsoft.com/en-us/library/windows/desktop/bb205075(v=vs.85).aspx#Destroying
-            if (m_FSDesc.Fullscreen)
+            if (m_FSDesc.Fullscreen && m_pSwapChain)
                 m_pSwapChain->SetFullscreenState(FALSE, nullptr);
             m_FSDesc.Fullscreen             = True;
             m_FSDesc.RefreshRateNumerator   = DisplayMode.RefreshRateNumerator;
@@ -402,6 +403,7 @@ protected:
     using TBase::m_pRenderDevice;
     using TBase::m_SwapChainDesc;
     using TBase::m_DesiredPreTransform;
+    using TBase::m_UpdateFailed;
 
     FullScreenModeDesc         m_FSDesc;
     CComPtr<DXGISwapChainType> m_pSwapChain;

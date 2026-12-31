@@ -263,7 +263,7 @@ public:
             TextureViewImplType*& pView = ppDefaultViews[ViewIdx];
             CreateViewInternal(ViewDesc, reinterpret_cast<ITextureView**>(&pView), true);
             DEV_CHECK_ERR(pView != nullptr, "Failed to create default view for texture '", this->m_Desc.Name, "'.");
-            DEV_CHECK_ERR(pView->GetDesc().ViewType == ViewType, "Unexpected view type.");
+            DEV_CHECK_ERR(pView == nullptr || pView->GetDesc().ViewType == ViewType, "Unexpected view type.");
 
             m_ViewIndices[ViewType] = ViewIdx++;
         };
