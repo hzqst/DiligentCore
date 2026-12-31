@@ -82,6 +82,10 @@ public:
     ID3D12GraphicsCommandList* Close(CComPtr<ID3D12CommandAllocator>& pAllocator);
     void                       Reset(CommandListManager& CmdListManager);
 
+    // Forgets the states set in the command list, so that they will be set again.
+    // The command list, its allocator and pending resource barriers are not affected.
+    void InvalidateState();
+
     class GraphicsContext&  AsGraphicsContext();
     class GraphicsContext1& AsGraphicsContext1();
     class GraphicsContext2& AsGraphicsContext2();

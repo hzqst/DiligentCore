@@ -374,6 +374,7 @@ private:
     void CommitD3D12IndexBuffer(GraphicsContext& GraphCtx, VALUE_TYPE IndexType);
     void CommitD3D12VertexBuffers(GraphicsContext& GraphCtx);
     void CommitRenderTargets(RESOURCE_STATE_TRANSITION_MODE StateTransitionMode);
+    void CommitShadingRateMap(CommandContext& CmdCtx);
     void CommitViewports();
     void CommitScissorRects(GraphicsContext& GraphCtx, bool ScissorEnable);
     void TransitionSubpassAttachments(Uint32 NextSubpass);
@@ -477,10 +478,10 @@ private:
         // Indicates if currently committed D3D12 index buffer is up to date
         bool bCommittedD3D12IBUpToDate = false;
 
-        // Indicates if custom shading rate is set in the command list
+        // Indicates if custom shading rate is, or may be, set in the command list
         bool bUsingShadingRate = false;
 
-        // Indicates if shading rate map was bound in previous CommitRenderTargets() call
+        // Indicates if shading rate map is, or may be, bound in the command list
         bool bShadingRateMapBound = false;
     } m_State;
 

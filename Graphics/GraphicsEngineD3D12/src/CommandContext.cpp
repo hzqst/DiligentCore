@@ -85,18 +85,22 @@ void CommandContext::Reset(CommandListManager& CmdListManager)
         m_pCommandList->Reset(m_pCurrentAllocator, nullptr);
     }
 
-    m_pCurPipelineState         = nullptr;
-    m_pCurGraphicsRootSignature = nullptr;
-    m_pCurComputeRootSignature  = nullptr;
+    InvalidateState();
+
     m_PendingResourceBarriers.clear();
-    m_BoundDescriptorHeaps = ShaderDescriptorHeaps{};
-
     m_DynamicGPUDescriptorAllocators = nullptr;
-
-    m_PrimitiveTopology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
 #if 0
     BindDescriptorHeaps();
 #endif
+}
+
+void CommandContext::InvalidateState()
+{
+    m_pCurPipelineState         = nullptr;
+    m_pCurGraphicsRootSignature = nullptr;
+    m_pCurComputeRootSignature  = nullptr;
+    m_BoundDescriptorHeaps      = ShaderDescriptorHeaps{};
+    m_PrimitiveTopology         = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
 }
 
 ID3D12GraphicsCommandList* CommandContext::Close(CComPtr<ID3D12CommandAllocator>& pAllocator)
