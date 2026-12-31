@@ -648,6 +648,48 @@ TEST(Common_ThreadPool, CancelQueuedTasks)
     EXPECT_EQ(NumTasksRun.load(), 0u);
 }
 
+TEST(Common_ThreadPool, WaitForAllTasksNotifiedAfterCancelQueuedTasks)
+{
+    constexpr size_t NumWaiters = 3;
+
+    // With no worker threads, only CancelQueuedTasks() can make the pool idle
+    auto pThreadPool = CreateThreadPool(ThreadPoolCreateInfo{0});
+    ASSERT_NE(pThreadPool, nullptr);
+    pThreadPool->EnqueueTask(MakeNewRCObj<DummyTask>()());
+
+    std::vector<std::future<void>> Waiters;
+    std::vector<std::thread>       Threads;
+    for (size_t i = 0; i < NumWaiters; ++i)
+    {
+        auto pFinished = std::make_shared<std::promise<void>>();
+        Waiters.emplace_back(pFinished->get_future());
+        Threads.emplace_back(
+            [pThreadPool, pFinished]() //
+            {
+                pThreadPool->WaitForAllTasks();
+                pFinished->set_value();
+            });
+    }
+
+    for (auto& Waiter : Waiters)
+        EXPECT_EQ(Waiter.wait_for(std::chrono::milliseconds{50}), std::future_status::timeout);
+
+    EXPECT_EQ(pThreadPool->CancelQueuedTasks(), 1u);
+
+    for (size_t i = 0; i < NumWaiters; ++i)
+    {
+        if (Waiters[i].wait_for(std::chrono::seconds{5}) == std::future_status::ready)
+        {
+            Threads[i].join();
+        }
+        else
+        {
+            ADD_FAILURE() << "WaitForAllTasks was not notified after CancelQueuedTasks made the pool idle";
+            Threads[i].detach();
+        }
+    }
+}
+
 TEST(Common_ThreadPool, CancelQueuedTasksCancelsRescheduledTask)
 {
     auto pThreadPool = CreateThreadPool(ThreadPoolCreateInfo{0});

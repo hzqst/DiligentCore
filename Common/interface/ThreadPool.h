@@ -252,8 +252,19 @@ DILIGENT_BEGIN_INTERFACE(IThreadPool, IObject)
     /// IAsyncTask::WaitForCompletion().
     ///
     /// Running tasks are not interrupted, and the method does not wait for them.
-    /// A task that was running when this method was called is cancelled instead of
-    /// being returned to the queue if it requests to be rescheduled.
+    /// A task that a worker thread has already taken from the queue may still run
+    /// after this method returns, but is cancelled instead of being returned to the
+    /// queue if it requests to be rescheduled.
+    ///
+    /// The method releases the cancelled tasks along with the objects they keep alive.
+    /// Destroying an object may wait for another task: a shader waits for its own
+    /// compilation if a cancelled pipeline state task held the last reference to it.
+    ///
+    /// \note       IAsyncTask::SetStatus() is called while the queue is locked, so a custom
+    ///             implementation must not call methods of the thread pool from it.
+    ///
+    /// \note       Shaders and pipeline states whose tasks are cancelled fail permanently.
+    ///             A render state cache may keep returning them instead of compiling them again.
     ///
     /// Tasks enqueued after this method returns are processed as usual. To stop the
     /// pool without processing the queued tasks, call this method before StopThreads().

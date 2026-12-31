@@ -28,6 +28,8 @@
 
 #include "gtest/gtest.h"
 
+#include <chrono>
+#include <future>
 #include <thread>
 #include <random>
 #include <vector>
@@ -315,6 +317,47 @@ TEST(Shader, AsyncShader_CancelledSerializedShader)
         EXPECT_EQ(pCS->GetStatus(Wait), SHADER_STATUS_FAILED);
         EXPECT_EQ(pCS->GetStatus(!Wait), SHADER_STATUS_FAILED);
     }
+}
+
+// Waiting for a shader must cover all its devices, also when the compilation for one of them was cancelled.
+TEST(Shader, AsyncShader_CancelledForOneDevice)
+{
+    GPUTestingEnvironment* pEnv     = GPUTestingEnvironment::GetInstance();
+    IArchiverFactory*      pFactory = pEnv->GetArchiverFactory();
+    if (pFactory == nullptr)
+        GTEST_SKIP() << "Archiver library is not loaded";
+
+    RefCntAutoPtr<ManualCompilationPool> pPool{MakeNewRCObj<ManualCompilationPool>()()};
+    SerializationDeviceCreateInfo        DeviceCI;
+    DeviceCI.pAsyncShaderCompilationThreadPool = pPool;
+    RefCntAutoPtr<ISerializationDevice> pDevice;
+    pFactory->CreateSerializationDevice(DeviceCI, &pDevice);
+    ASSERT_NE(pDevice, nullptr);
+
+    constexpr ARCHIVE_DEVICE_DATA_FLAGS Targets = ARCHIVE_DEVICE_DATA_FLAG_D3D11 | ARCHIVE_DEVICE_DATA_FLAG_GL;
+    if ((pDevice->GetSerializationDeviceInfo().SupportedArchiveTargets & Targets) != Targets)
+        GTEST_SKIP() << "The serialization device does not support D3D11 and OpenGL";
+
+    ShaderCreateInfo ShaderCI;
+    ShaderCI.Desc           = {"Partially cancelled shader", SHADER_TYPE_COMPUTE};
+    ShaderCI.SourceLanguage = SHADER_SOURCE_LANGUAGE_HLSL;
+    ShaderCI.Source         = "[numthreads(1, 1, 1)] void main() {}";
+    ShaderCI.CompileFlags   = SHADER_COMPILE_FLAG_ASYNCHRONOUS;
+
+    RefCntAutoPtr<IShader> pCS;
+    pDevice->CreateShader(ShaderCI, ShaderArchiveInfo{Targets}, &pCS);
+    ASSERT_NE(pCS, nullptr);
+    ASSERT_EQ(pPool->GetQueueSize(), 2u);
+
+    // Cancel the task that was enqueued last, which is the OpenGL one
+    ASSERT_TRUE(pPool->RemoveTask(pPool->pQueuedTask));
+    pPool->pQueuedTask.Release();
+    EXPECT_EQ(pCS->GetStatus(false), SHADER_STATUS_FAILED);
+
+    std::future<SHADER_STATUS> Status = std::async(std::launch::async, [&pCS]() { return pCS->GetStatus(true); });
+    EXPECT_EQ(Status.wait_for(std::chrono::milliseconds{100}), std::future_status::timeout);
+    EXPECT_TRUE(pPool->ProcessTask(0, false));
+    EXPECT_EQ(Status.get(), SHADER_STATUS_FAILED);
 }
 
 TEST(Shader, AsyncPipeline_CancelledSerializedPipeline)
