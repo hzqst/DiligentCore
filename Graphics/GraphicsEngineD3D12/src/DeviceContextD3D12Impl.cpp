@@ -1200,6 +1200,20 @@ void DeviceContextD3D12Impl::InvalidateState()
     m_State.NumCommands = NumCommands;
     m_GraphicsResources = {};
     m_ComputeResources  = {};
+
+    // If there are no commands, the command list is either new and has default states, or does not exist.
+    if (NumCommands != 0)
+    {
+        m_CurrCmdCtx->InvalidateState();
+
+        // The shading rate and the shading rate map in the command list are unknown.
+        // Set the flags to make sure that they will be reset when they are not used.
+        if (m_pDevice->GetDeviceInfo().Features.VariableRateShading)
+        {
+            m_State.bUsingShadingRate    = true;
+            m_State.bShadingRateMapBound = (m_pDevice->GetAdapterInfo().ShadingRate.CapFlags & SHADING_RATE_CAP_FLAG_TEXTURE_BASED) != 0;
+        }
+    }
 }
 
 void DeviceContextD3D12Impl::SetIndexBuffer(IBuffer* pIndexBuffer, Uint64 ByteOffset, RESOURCE_STATE_TRANSITION_MODE StateTransitionMode)
@@ -1315,6 +1329,24 @@ void DeviceContextD3D12Impl::SetScissorRects(Uint32 NumRects, const Rect* pRects
     }
 }
 
+void DeviceContextD3D12Impl::CommitShadingRateMap(CommandContext& CmdCtx)
+{
+#ifdef NTDDI_WIN10_19H1
+    if (m_pBoundShadingRateMap != nullptr)
+    {
+        TextureD3D12Impl* pTexD3D12 = ClassPtrCast<TextureD3D12Impl>(m_pBoundShadingRateMap->GetTexture());
+
+        m_State.bShadingRateMapBound = true;
+        CmdCtx.AsGraphicsContext5().SetShadingRateImage(pTexD3D12->GetD3D12Resource());
+    }
+    else if (m_State.bShadingRateMapBound)
+    {
+        m_State.bShadingRateMapBound = false;
+        CmdCtx.AsGraphicsContext5().SetShadingRateImage(nullptr);
+    }
+#endif
+}
+
 void DeviceContextD3D12Impl::CommitRenderTargets(RESOURCE_STATE_TRANSITION_MODE StateTransitionMode)
 {
     DEV_CHECK_ERR(m_pActiveRenderPass == nullptr, "This method must not be called inside a render pass");
@@ -1384,16 +1416,9 @@ void DeviceContextD3D12Impl::CommitRenderTargets(RESOURCE_STATE_TRANSITION_MODE 
     {
         TextureD3D12Impl* pTexD3D12 = ClassPtrCast<TextureD3D12Impl>(m_pBoundShadingRateMap->GetTexture());
         TransitionOrVerifyTextureState(CmdCtx, *pTexD3D12, StateTransitionMode, RESOURCE_STATE_SHADING_RATE, "Shading rate texture (DeviceContextD3D12Impl::CommitRenderTargets)");
-
-        m_State.bShadingRateMapBound = true;
-        CmdCtx.AsGraphicsContext5().SetShadingRateImage(pTexD3D12->GetD3D12Resource());
-    }
-    else if (m_State.bShadingRateMapBound)
-    {
-        m_State.bShadingRateMapBound = false;
-        CmdCtx.AsGraphicsContext5().SetShadingRateImage(nullptr);
     }
 #endif
+    CommitShadingRateMap(CmdCtx);
 }
 
 void DeviceContextD3D12Impl::SetRenderTargetsExt(const SetRenderTargetsAttribs& Attribs)
@@ -1634,11 +1659,7 @@ void DeviceContextD3D12Impl::CommitSubpassRenderTargets()
     // Set the viewport to match the framebuffer size
     SetViewports(1, nullptr, 0, 0);
 
-    if (m_pBoundShadingRateMap != nullptr)
-    {
-        TextureD3D12Impl* pTexD3D12 = ClassPtrCast<TextureD3D12Impl>(m_pBoundShadingRateMap->GetTexture());
-        CmdCtx.AsGraphicsContext5().SetShadingRateImage(pTexD3D12->GetD3D12Resource());
-    }
+    CommitShadingRateMap(CmdCtx);
 }
 
 void DeviceContextD3D12Impl::BeginRenderPass(const BeginRenderPassAttribs& Attribs)
@@ -1668,7 +1689,10 @@ void DeviceContextD3D12Impl::EndRenderPass()
     CmdCtx.AsGraphicsContext4().EndRenderPass();
     TransitionSubpassAttachments(m_SubpassIndex + 1);
     if (m_pBoundShadingRateMap)
+    {
+        m_State.bShadingRateMapBound = false;
         CmdCtx.AsGraphicsContext5().SetShadingRateImage(nullptr);
+    }
     TDeviceContextBase::EndRenderPass();
 }
 
