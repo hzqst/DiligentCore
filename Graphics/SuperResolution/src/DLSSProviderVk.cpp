@@ -79,39 +79,39 @@ public:
 
         TransitionResourceStates(Attribs);
 
-        auto CreateNGXResourceVK = [](ITextureView* pView, VkImageAspectFlags AspectMask, bool bReadWrite) -> NVSDK_NGX_Resource_VK {
+        auto CreateNGXResourceVK = [](ITextureView* pView, bool bReadWrite) -> NVSDK_NGX_Resource_VK {
             ITextureVk*        pTexVk  = ClassPtrCast<ITextureVk>(pView->GetTexture());
             ITextureViewVk*    pViewVk = ClassPtrCast<ITextureViewVk>(pView);
             const TextureDesc& TexDesc = pTexVk->GetDesc();
 
+            const VkImageViewFormatInfo FormatInfo = GetVkImageViewFormatInfo(TexDesc, pView->GetDesc().Format);
+
             VkImageSubresourceRange SubresourceRange{};
-            SubresourceRange.aspectMask     = AspectMask;
+            SubresourceRange.aspectMask     = FormatInfo.AspectMask;
             SubresourceRange.baseMipLevel   = 0;
             SubresourceRange.levelCount     = 1;
             SubresourceRange.baseArrayLayer = 0;
             SubresourceRange.layerCount     = 1;
 
-            return NVSDK_NGX_Create_ImageView_Resource_VK(pViewVk->GetVulkanImageView(), pTexVk->GetVkImage(), SubresourceRange, TexFormatToVkFormat(TexDesc.Format), TexDesc.Width, TexDesc.Height, bReadWrite);
+            return NVSDK_NGX_Create_ImageView_Resource_VK(pViewVk->GetVulkanImageView(), pTexVk->GetVkImage(), SubresourceRange, FormatInfo.Format, TexDesc.Width, TexDesc.Height, bReadWrite);
         };
 
-        NVSDK_NGX_Resource_VK ColorResource  = CreateNGXResourceVK(Attribs.pColorTextureSRV, VK_IMAGE_ASPECT_COLOR_BIT, false);
-        NVSDK_NGX_Resource_VK OutputResource = CreateNGXResourceVK(Attribs.pOutputTextureView, VK_IMAGE_ASPECT_COLOR_BIT, true);
-        const auto            DepthComponent = GetTextureFormatAttribs(Attribs.pDepthTextureSRV->GetTexture()->GetDesc().Format).ComponentType;
-        const auto            DepthAspect    = DepthComponent == COMPONENT_TYPE_DEPTH || DepthComponent == COMPONENT_TYPE_DEPTH_STENCIL ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-        NVSDK_NGX_Resource_VK DepthResource  = CreateNGXResourceVK(Attribs.pDepthTextureSRV, DepthAspect, false);
-        NVSDK_NGX_Resource_VK MotionResource = CreateNGXResourceVK(Attribs.pMotionVectorsSRV, VK_IMAGE_ASPECT_COLOR_BIT, false);
+        NVSDK_NGX_Resource_VK ColorResource  = CreateNGXResourceVK(Attribs.pColorTextureSRV, false);
+        NVSDK_NGX_Resource_VK OutputResource = CreateNGXResourceVK(Attribs.pOutputTextureView, true);
+        NVSDK_NGX_Resource_VK DepthResource  = CreateNGXResourceVK(Attribs.pDepthTextureSRV, false);
+        NVSDK_NGX_Resource_VK MotionResource = CreateNGXResourceVK(Attribs.pMotionVectorsSRV, false);
 
         NVSDK_NGX_Resource_VK ExposureResource = {};
         if (Attribs.pExposureTextureSRV)
-            ExposureResource = CreateNGXResourceVK(Attribs.pExposureTextureSRV, VK_IMAGE_ASPECT_COLOR_BIT, false);
+            ExposureResource = CreateNGXResourceVK(Attribs.pExposureTextureSRV, false);
 
         NVSDK_NGX_Resource_VK TransparencyMaskResource = {};
         if (Attribs.pReactiveMaskTextureSRV)
-            TransparencyMaskResource = CreateNGXResourceVK(Attribs.pReactiveMaskTextureSRV, VK_IMAGE_ASPECT_COLOR_BIT, false);
+            TransparencyMaskResource = CreateNGXResourceVK(Attribs.pReactiveMaskTextureSRV, false);
 
         NVSDK_NGX_Resource_VK BiasCurrentColorMaskResource = {};
         if (Attribs.pIgnoreHistoryMaskTextureSRV)
-            BiasCurrentColorMaskResource = CreateNGXResourceVK(Attribs.pIgnoreHistoryMaskTextureSRV, VK_IMAGE_ASPECT_COLOR_BIT, false);
+            BiasCurrentColorMaskResource = CreateNGXResourceVK(Attribs.pIgnoreHistoryMaskTextureSRV, false);
 
         NVSDK_NGX_VK_DLSS_Eval_Params EvalParams{};
         EvalParams.Feature.pInColor                 = &ColorResource;

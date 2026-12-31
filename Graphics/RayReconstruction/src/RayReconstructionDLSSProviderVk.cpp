@@ -64,16 +64,14 @@ public:
             for (size_t i = 0; i < R.size(); ++i)
             {
                 if (!R[i]) continue;
-                auto*                   Tex       = ClassPtrCast<ITextureVk>(R[i]->GetTexture());
-                const auto&             TD        = Tex->GetDesc();
-                const auto&             VD        = R[i]->GetDesc();
-                const auto              Component = GetTextureFormatAttribs(TD.Format).ComponentType;
-                const bool              IsDepth   = Component == COMPONENT_TYPE_DEPTH || Component == COMPONENT_TYPE_DEPTH_STENCIL;
+                auto*                   Tex        = ClassPtrCast<ITextureVk>(R[i]->GetTexture());
+                const auto&             TD         = Tex->GetDesc();
+                const auto              FormatInfo = GetVkImageViewFormatInfo(TD, R[i]->GetDesc().Format);
                 VkImageSubresourceRange Range{};
-                Range.aspectMask = IsDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+                Range.aspectMask = FormatInfo.AspectMask;
                 Range.levelCount = Range.layerCount = 1;
                 Resources[i]                        = NVSDK_NGX_Create_ImageView_Resource_VK(ClassPtrCast<ITextureViewVk>(R[i])->GetVulkanImageView(),
-                                                                      Tex->GetVkImage(), Range, TexFormatToVkFormat(VD.Format), TD.Width, TD.Height, i == Output);
+                                                                      Tex->GetVkImage(), Range, FormatInfo.Format, TD.Width, TD.Height, i == Output);
                 Native[i]                           = &Resources[i];
             }
             NVSDK_NGX_VK_DLSSD_Eval_Params E{};

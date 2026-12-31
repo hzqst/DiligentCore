@@ -131,4 +131,19 @@ VkPipelineRenderingCreateInfoKHR GraphicsPipelineDesc_To_VkPipelineRenderingCrea
 
 VkImageAspectFlags ComponentTypeToVkAspectMask(COMPONENT_TYPE ComponentType);
 
+/// Returns the format that the engine uses to create a Vulkan view with the format ViewFormat:
+/// views of a depth-stencil texture, which may be typeless, always use a depth-stencil format.
+TEXTURE_FORMAT GetVkImageViewFormat(const TextureDesc& TexDesc, TEXTURE_FORMAT ViewFormat);
+
+/// Vulkan format and aspect of a shader resource or unordered access view.
+struct VkImageViewFormatInfo
+{
+    VkFormat           Format     = VK_FORMAT_UNDEFINED;
+    VkImageAspectFlags AspectMask = 0;
+};
+
+/// Returns the format and the aspect that describe a view to external libraries.
+/// Only the depth aspect of depth-stencil textures is used.
+VkImageViewFormatInfo GetVkImageViewFormatInfo(const TextureDesc& TexDesc, TEXTURE_FORMAT ViewFormat);
+
 } // namespace Diligent
