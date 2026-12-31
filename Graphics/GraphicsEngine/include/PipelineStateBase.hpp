@@ -365,23 +365,7 @@ inline PIPELINE_STATE_STATUS GetCompilationStatus(const std::unique_ptr<AsyncIni
                                                   bool                                     WaitForCompletion)
 {
     VERIFY_EXPR(PipelineStatus.load() != PIPELINE_STATE_STATUS_UNINITIALIZED);
-    if (!Initializer)
-        return PipelineStatus.load();
-
-    const ASYNC_TASK_STATUS TaskStatus    = Initializer->Update(WaitForCompletion);
-    PIPELINE_STATE_STATUS   CurrentStatus = PipelineStatus.load();
-    if (TaskStatus == ASYNC_TASK_STATUS_COMPLETE)
-    {
-        VERIFY(CurrentStatus > PIPELINE_STATE_STATUS_COMPILING, "Pipeline state status must be atomically set by the initialization task before it finishes");
-    }
-    else if (CurrentStatus == PIPELINE_STATE_STATUS_COMPILING && !Initializer->GetCompileTask())
-    {
-        // Cancellation can destroy the task without running its handler. A worker that
-        // finished between the status and task checks has already published its result.
-        if (PipelineStatus.compare_exchange_strong(CurrentStatus, PIPELINE_STATE_STATUS_FAILED))
-            return PIPELINE_STATE_STATUS_FAILED;
-    }
-    return CurrentStatus;
+    return AsyncInitializer::UpdateObjectStatus(Initializer, PipelineStatus, PIPELINE_STATE_STATUS_COMPILING, PIPELINE_STATE_STATUS_FAILED, WaitForCompletion);
 }
 
 Uint32 GetRenderTargetMask(const GraphicsPipelineDesc& GraphicsPipeline) noexcept;

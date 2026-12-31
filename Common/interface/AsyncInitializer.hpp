@@ -137,6 +137,39 @@ public:
         return Initializer ? Initializer->Update(WaitForCompletion) : ASYNC_TASK_STATUS_UNKNOWN;
     }
 
+    /// Updates the initializer and returns the status of the object it initializes.
+
+    /// \param [in]     Initializer       - Initializer of the object, or null if the object was initialized synchronously.
+    /// \param [in,out] ObjectStatus      - Object status. The initialization task must set it before it finishes.
+    /// \param [in]     CompilingStatus   - Status of the object that is being initialized.
+    /// \param [in]     FailedStatus      - Status to set if the task was cancelled and will never initialize the object.
+    /// \param [in]     WaitForCompletion - Whether to wait until the task is finished.
+    template <typename StatusType>
+    static StatusType UpdateObjectStatus(const std::unique_ptr<AsyncInitializer>& Initializer,
+                                         std::atomic<StatusType>&                 ObjectStatus,
+                                         StatusType                               CompilingStatus,
+                                         StatusType                               FailedStatus,
+                                         bool                                     WaitForCompletion)
+    {
+        if (!Initializer)
+            return ObjectStatus.load();
+
+        const ASYNC_TASK_STATUS TaskStatus    = Initializer->Update(WaitForCompletion);
+        StatusType              CurrentStatus = ObjectStatus.load();
+        if (TaskStatus == ASYNC_TASK_STATUS_COMPLETE)
+        {
+            VERIFY(CurrentStatus > CompilingStatus, "Object status must be atomically set by the initialization task before it finishes");
+        }
+        else if (CurrentStatus == CompilingStatus && !Initializer->GetCompileTask())
+        {
+            // Cancellation can destroy the task without running its handler. A worker that
+            // finished between the status and task checks has already published its result.
+            if (ObjectStatus.compare_exchange_strong(CurrentStatus, FailedStatus))
+                return FailedStatus;
+        }
+        return CurrentStatus;
+    }
+
     static RefCntAutoPtr<IAsyncTask> GetAsyncTask(const std::unique_ptr<AsyncInitializer>& Initializer)
     {
         return Initializer ? Initializer->GetCompileTask() : RefCntAutoPtr<IAsyncTask>{};

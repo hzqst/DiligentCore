@@ -158,12 +158,7 @@ public:
     virtual SHADER_STATUS DILIGENT_CALL_TYPE GetStatus(bool WaitForCompletion) override
     {
         VERIFY_EXPR(m_Status.load() != SHADER_STATUS_UNINITIALIZED);
-        ASYNC_TASK_STATUS InitTaskStatus = AsyncInitializer::Update(m_AsyncInitializer, WaitForCompletion);
-        if (InitTaskStatus == ASYNC_TASK_STATUS_COMPLETE)
-        {
-            VERIFY(m_Status.load() > SHADER_STATUS_COMPILING, "Shader status must be atomically set by the compiling task before it finishes");
-        }
-        return m_Status.load();
+        return AsyncInitializer::UpdateObjectStatus(m_AsyncInitializer, m_Status, SHADER_STATUS_COMPILING, SHADER_STATUS_FAILED, WaitForCompletion);
     }
 
     bool IsCompiling() const

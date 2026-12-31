@@ -80,6 +80,7 @@ public:
     virtual bool DILIGENT_CALL_TYPE ProcessTask(Uint32 ThreadId, bool WaitForTask) override final
     {
         QueuedTaskInfo TaskInfo;
+        Uint32         CancellationId = 0;
         {
             std::unique_lock<std::mutex> lock{m_TasksQueueMtx};
             if (WaitForTask)
@@ -111,6 +112,7 @@ public:
                 //     miss the task.
                 m_NumRunningTasks.fetch_add(1);
                 m_TasksQueue.erase(front);
+                CancellationId = m_CancellationId.load();
             }
         }
 
@@ -132,7 +134,10 @@ public:
             }
 
             bool TaskFinished = false;
-            if (PrerequisitesMet)
+            // The prerequisites may be finished only because CancelQueuedTasks() has cancelled them after this
+            // task was taken from the queue. The task must not run in this case.
+            // NB: the id must be checked after the prerequisites.
+            if (PrerequisitesMet && CancellationId == m_CancellationId.load())
             {
                 try
                 {
@@ -172,12 +177,13 @@ public:
 
                 if (TaskFinished)
                 {
-                    if (m_TasksQueue.empty() && NumRunningTasks == 0)
-                    {
-                        // The pool became idle; wake every WaitForAllTasks() caller
-                        // because they all observe the same global queue state.
-                        m_TasksFinishedCond.notify_all();
-                    }
+                    // Nothing to do
+                }
+                else if (CancellationId != m_CancellationId.load())
+                {
+                    // CancelQueuedTasks() was called while the task was not in the queue
+                    TaskInfo.pTask->SetStatus(ASYNC_TASK_STATUS_CANCELLED);
+                    TaskFinished = true;
                 }
                 else
                 {
@@ -186,6 +192,13 @@ public:
                     if (TaskInfo.pTask->GetPriority() > MinPrereqPriority)
                         TaskInfo.pTask->SetPriority(MinPrereqPriority);
                     m_TasksQueue.emplace(TaskInfo.pTask->GetPriority(), std::move(TaskInfo));
+                }
+
+                if (m_TasksQueue.empty() && NumRunningTasks == 0)
+                {
+                    // The pool became idle; wake every WaitForAllTasks() caller
+                    // because they all observe the same global queue state.
+                    m_TasksFinishedCond.notify_all();
                 }
             }
 
@@ -296,6 +309,30 @@ public:
         return false;
     }
 
+    virtual Uint32 DILIGENT_CALL_TYPE CancelQueuedTasks() override final
+    {
+        // Release the tasks after the mutex is unlocked as this may destroy objects they keep alive.
+        decltype(m_TasksQueue) CancelledTasks;
+        {
+            std::unique_lock<std::mutex> lock{m_TasksQueueMtx};
+
+            // NB: the id must be updated before any task is cancelled, see ProcessTask().
+            m_CancellationId.fetch_add(1);
+
+            CancelledTasks.swap(m_TasksQueue);
+            for (auto& it : CancelledTasks)
+                it.second.pTask->SetStatus(ASYNC_TASK_STATUS_CANCELLED);
+
+            if (m_NumRunningTasks.load() == 0)
+            {
+                // Removing the queued tasks can satisfy WaitForAllTasks()
+                // without any worker thread completing a task.
+                m_TasksFinishedCond.notify_all();
+            }
+        }
+        return StaticCast<Uint32>(CancelledTasks.size());
+    }
+
     virtual bool DILIGENT_CALL_TYPE ReprioritizeTask(IAsyncTask* pTask) override final
     {
         const float Priority = pTask->GetPriority();
@@ -384,6 +421,9 @@ private:
     std::atomic<bool>       m_Stop{false};
 
     std::atomic<int> m_NumRunningTasks{0};
+
+    // Incremented by every CancelQueuedTasks() call
+    std::atomic<Uint32> m_CancellationId{0};
 };
 
 RefCntAutoPtr<IThreadPool> CreateThreadPool(const ThreadPoolCreateInfo& ThreadPoolCI)

@@ -260,6 +260,7 @@ public:
     }
 
     bool DILIGENT_CALL_TYPE   RemoveTask(IAsyncTask* pTask) override { return m_pPool->RemoveTask(pTask); }
+    Uint32 DILIGENT_CALL_TYPE CancelQueuedTasks() override { return m_pPool->CancelQueuedTasks(); }
     bool DILIGENT_CALL_TYPE   ReprioritizeTask(IAsyncTask* pTask) override { return m_pPool->ReprioritizeTask(pTask); }
     void DILIGENT_CALL_TYPE   ReprioritizeAllTasks() override { m_pPool->ReprioritizeAllTasks(); }
     void DILIGENT_CALL_TYPE   WaitForAllTasks() override { m_pPool->WaitForAllTasks(); }
@@ -273,6 +274,48 @@ public:
 private:
     const RefCntAutoPtr<IThreadPool> m_pPool = CreateThreadPool(ThreadPoolCreateInfo{0});
 };
+
+TEST(Shader, AsyncShader_CancelledSerializedShader)
+{
+    GPUTestingEnvironment* pEnv     = GPUTestingEnvironment::GetInstance();
+    IArchiverFactory*      pFactory = pEnv->GetArchiverFactory();
+    if (pFactory == nullptr)
+        GTEST_SKIP() << "Archiver library is not loaded";
+
+    RefCntAutoPtr<ManualCompilationPool> pPool{MakeNewRCObj<ManualCompilationPool>()()};
+    SerializationDeviceCreateInfo        DeviceCI;
+    DeviceCI.pAsyncShaderCompilationThreadPool = pPool;
+    RefCntAutoPtr<ISerializationDevice> pDevice;
+    pFactory->CreateSerializationDevice(DeviceCI, &pDevice);
+    ASSERT_NE(pDevice, nullptr);
+
+    const RenderDeviceInfo&         DeviceInfo = pEnv->GetDevice()->GetDeviceInfo();
+    const ARCHIVE_DEVICE_DATA_FLAGS Target     = RenderDeviceTypeToArchiveDataFlag(DeviceInfo.Type);
+    if ((pDevice->GetSerializationDeviceInfo().SupportedArchiveTargets & Target) == 0)
+        GTEST_SKIP() << "The serialization device does not support the active backend";
+    if (DeviceInfo.IsWebGPUDevice())
+        GTEST_SKIP() << "The test shader is not available in WGSL";
+
+    ShaderCreateInfo ShaderCI;
+    ShaderCI.Desc           = {"Cancelled shader", SHADER_TYPE_COMPUTE};
+    ShaderCI.SourceLanguage = SHADER_SOURCE_LANGUAGE_HLSL;
+    ShaderCI.Source         = "[numthreads(1, 1, 1)] void main() {}";
+    ShaderCI.ShaderCompiler = pEnv->GetDefaultCompiler(ShaderCI.SourceLanguage);
+    ShaderCI.CompileFlags   = SHADER_COMPILE_FLAG_ASYNCHRONOUS;
+
+    for (bool Wait : {false, true})
+    {
+        SCOPED_TRACE(testing::Message() << "Wait=" << Wait);
+        RefCntAutoPtr<IShader> pCS;
+        pDevice->CreateShader(ShaderCI, ShaderArchiveInfo{Target}, &pCS);
+        pPool->pQueuedTask.Release();
+        ASSERT_NE(pCS, nullptr);
+        ASSERT_EQ(pCS->GetStatus(false), SHADER_STATUS_COMPILING);
+        ASSERT_GE(pPool->CancelQueuedTasks(), 1u);
+        EXPECT_EQ(pCS->GetStatus(Wait), SHADER_STATUS_FAILED);
+        EXPECT_EQ(pCS->GetStatus(!Wait), SHADER_STATUS_FAILED);
+    }
+}
 
 TEST(Shader, AsyncPipeline_CancelledSerializedPipeline)
 {
