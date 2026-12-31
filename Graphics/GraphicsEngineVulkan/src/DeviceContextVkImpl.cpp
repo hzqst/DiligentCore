@@ -2119,6 +2119,35 @@ void DeviceContextVkImpl::CommitDynamicRenderPassIfClearsPending()
     }
 }
 
+void DeviceContextVkImpl::CommitPendingClearsBeforeTransition(TextureVkImpl& TextureVk, RESOURCE_STATE NewState)
+{
+    if (!m_DynamicRenderingInfo || !m_DynamicRenderingInfo->HasClears())
+        return;
+
+    RESOURCE_STATE AttachmentState = RESOURCE_STATE_UNKNOWN;
+    if (CheckIfBoundAsRenderTarget(&TextureVk))
+    {
+        AttachmentState = RESOURCE_STATE_RENDER_TARGET;
+    }
+    else if (CheckIfBoundAsDepthStencil(&TextureVk))
+    {
+        AttachmentState = m_pBoundDepthStencil->GetDesc().ViewType == TEXTURE_VIEW_READ_ONLY_DEPTH_STENCIL ?
+            RESOURCE_STATE_DEPTH_READ :
+            RESOURCE_STATE_DEPTH_WRITE;
+    }
+    else if (m_pBoundShadingRateMap && m_pBoundShadingRateMap->GetTexture() == &TextureVk)
+    {
+        AttachmentState = RESOURCE_STATE_SHADING_RATE;
+    }
+
+    // Keep the clears pending if the texture is not an attachment, so that they can still be merged with the
+    // following draw commands, or if it is only now transitioned to the state that the clears require.
+    if (AttachmentState != RESOURCE_STATE_UNKNOWN && NewState != AttachmentState)
+    {
+        CommitDynamicRenderPassIfClearsPending();
+    }
+}
+
 void DeviceContextVkImpl::EndRenderScope()
 {
     CommitDynamicRenderPassIfClearsPending();
@@ -2735,7 +2764,11 @@ void DeviceContextVkImpl::UpdateTextureRegion(const void*                    pSr
 void DeviceContextVkImpl::GenerateMips(ITextureView* pTexView)
 {
     TDeviceContextBase::GenerateMips(pTexView);
-    GenerateMipsVkHelper::GenerateMips(*ClassPtrCast<TextureViewVkImpl>(pTexView), *this);
+
+    // The helper transitions the texture layout directly in the command buffer
+    TextureViewVkImpl* pTexViewVk = ClassPtrCast<TextureViewVkImpl>(pTexView);
+    CommitPendingClearsBeforeTransition(*pTexViewVk->GetTexture<TextureVkImpl>(), RESOURCE_STATE_COPY_SOURCE);
+    GenerateMipsVkHelper::GenerateMips(*pTexViewVk, *this);
 }
 
 static VkBufferImageCopy GetBufferImageCopyInfo(Uint64             BufferOffset,
@@ -3255,6 +3288,8 @@ void DeviceContextVkImpl::TransitionTextureState(TextureVkImpl&           Textur
 
     if (((OldState & NewState) != NewState) || OldLayout != NewLayout || AfterWrite)
     {
+        // Pending clears must be recorded before the layout changes
+        CommitPendingClearsBeforeTransition(TextureVk, NewState);
         m_CommandBuffer.TransitionImageLayout(vkImg, OldLayout, NewLayout, *pSubresRange, OldStages, NewStages);
         if ((Flags & STATE_TRANSITION_FLAG_UPDATE_STATE) != 0)
         {

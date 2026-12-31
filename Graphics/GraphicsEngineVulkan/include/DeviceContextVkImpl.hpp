@@ -504,6 +504,9 @@ private:
 
     __forceinline void CommitDynamicRenderPassIfClearsPending();
 
+    // Records pending clears if the texture is bound as an attachment and leaves its attachment state.
+    void CommitPendingClearsBeforeTransition(TextureVkImpl& TextureVk, RESOURCE_STATE NewState);
+
 private:
     VulkanUtilities::CommandBuffer m_CommandBuffer;
 
