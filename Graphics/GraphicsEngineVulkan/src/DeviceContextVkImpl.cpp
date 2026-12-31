@@ -212,10 +212,12 @@ void DeviceContextVkImpl::Begin(Uint32 ImmediateContextId)
     m_pQueryMgr = &m_pDevice->GetQueryMgr(CommandQueueId);
 }
 
-void DeviceContextVkImpl::DisposeVkCmdBuffer(SoftwareQueueIndex CmdQueue, VkCommandBuffer vkCmdBuff, Uint64 FenceValue)
+void DeviceContextVkImpl::DisposeVkCmdBuffer(SoftwareQueueIndex                  CmdQueue,
+                                             VkCommandBuffer                     vkCmdBuff,
+                                             VulkanUtilities::CommandBufferPool& CmdPool,
+                                             Uint64                              FenceValue)
 {
     VERIFY_EXPR(vkCmdBuff != VK_NULL_HANDLE);
-    VERIFY_EXPR(m_CmdPool != nullptr);
     class CmdBufferRecycler
     {
     public:
@@ -257,7 +259,7 @@ void DeviceContextVkImpl::DisposeVkCmdBuffer(SoftwareQueueIndex CmdQueue, VkComm
     // Discard command buffer directly to the release queue since we know exactly which queue it was submitted to
     // as well as the associated FenceValue.
     auto& ReleaseQueue = m_pDevice->GetReleaseQueue(CmdQueue);
-    ReleaseQueue.DiscardResource(CmdBufferRecycler{vkCmdBuff, *m_CmdPool}, FenceValue);
+    ReleaseQueue.DiscardResource(CmdBufferRecycler{vkCmdBuff, CmdPool}, FenceValue);
 }
 
 inline void DeviceContextVkImpl::DisposeCurrentCmdBuffer(SoftwareQueueIndex CmdQueue, Uint64 FenceValue)
@@ -266,7 +268,8 @@ inline void DeviceContextVkImpl::DisposeCurrentCmdBuffer(SoftwareQueueIndex CmdQ
     VkCommandBuffer vkCmdBuff = m_CommandBuffer.GetVkCmdBuffer();
     if (vkCmdBuff != VK_NULL_HANDLE)
     {
-        DisposeVkCmdBuffer(CmdQueue, vkCmdBuff, FenceValue);
+        VERIFY_EXPR(m_CmdPool != nullptr);
+        DisposeVkCmdBuffer(CmdQueue, vkCmdBuff, *m_CmdPool, FenceValue);
         m_CommandBuffer.Reset();
     }
 }
@@ -1576,10 +1579,12 @@ void DeviceContextVkImpl::Flush(Uint32               NumCommandLists,
                   "Flushing device context inside an active render pass.");
 
     // TODO: replace with small_vector
-    std::vector<VkCommandBuffer>               vkCmdBuffs;
-    std::vector<RefCntAutoPtr<IDeviceContext>> DeferredCtxs;
+    std::vector<VkCommandBuffer>                     vkCmdBuffs;
+    std::vector<RefCntAutoPtr<IDeviceContext>>       DeferredCtxs;
+    std::vector<VulkanUtilities::CommandBufferPool*> DeferredCmdPools;
     vkCmdBuffs.reserve(size_t{NumCommandLists} + 1);
     DeferredCtxs.reserve(size_t{NumCommandLists} + 1);
+    DeferredCmdPools.reserve(NumCommandLists);
 
     VkCommandBuffer vkCmdBuff = m_CommandBuffer.GetVkCmdBuffer();
     if (vkCmdBuff != VK_NULL_HANDLE)
@@ -1616,9 +1621,11 @@ void DeviceContextVkImpl::Flush(Uint32               NumCommandLists,
         DEV_CHECK_ERR(pCmdListVk->GetQueueId() == GetDesc().QueueId, "Command list recorded for QueueId ", pCmdListVk->GetQueueId(), ", but executed on QueueId ", GetDesc().QueueId, ".");
         DeferredCtxs.emplace_back();
         vkCmdBuffs.emplace_back();
-        pCmdListVk->Close(DeferredCtxs.back(), vkCmdBuffs.back());
+        DeferredCmdPools.emplace_back();
+        pCmdListVk->Close(DeferredCtxs.back(), vkCmdBuffs.back(), DeferredCmdPools.back());
         VERIFY(vkCmdBuffs.back() != VK_NULL_HANDLE, "Trying to execute empty command buffer");
         VERIFY_EXPR(DeferredCtxs.back() != nullptr);
+        VERIFY_EXPR(DeferredCmdPools.back() != nullptr);
     }
 
     VERIFY_EXPR(m_VkWaitSemaphores.size() == m_WaitManagedSemaphores.size() + m_WaitRecycledSemaphores.size());
@@ -1739,7 +1746,7 @@ void DeviceContextVkImpl::Flush(Uint32               NumCommandLists,
         pDeferredCtxVkImpl->UpdateSubmittedBuffersCmdQueueMask(GetCommandQueueId());
         // It is OK to dispose command buffer from another thread. We are not going to
         // record any commands and only need to add the buffer to the queue
-        pDeferredCtxVkImpl->DisposeVkCmdBuffer(GetCommandQueueId(), std::move(vkCmdBuffs[buff_idx]), SubmittedFenceValue);
+        pDeferredCtxVkImpl->DisposeVkCmdBuffer(GetCommandQueueId(), vkCmdBuffs[buff_idx], *DeferredCmdPools[i], SubmittedFenceValue);
     }
     VERIFY_EXPR(buff_idx == vkCmdBuffs.size());
 
@@ -1776,15 +1783,22 @@ void DeviceContextVkImpl::InvalidateState()
     if (m_State.NumCommands != 0)
         LOG_WARNING_MESSAGE("Invalidating context that has outstanding commands in it. Call Flush() to submit commands for execution");
 
+    // Note that this ends the current render scope and may record pending clears
     TDeviceContextBase::InvalidateState();
-    m_State         = {};
+
+    // Only the cached state is invalidated. Commands that have already been recorded
+    // stay in the command buffer and must be submitted by the next flush.
+    const Uint32 NumCommands = m_State.NumCommands;
+
+    m_State             = {};
+    m_State.NumCommands = NumCommands;
+
     m_BindInfo      = {};
     m_vkRenderPass  = VK_NULL_HANDLE;
     m_vkFramebuffer = VK_NULL_HANDLE;
     m_DynamicRenderingInfo.reset();
 
-    VERIFY(!m_CommandBuffer.IsInRenderScope(), "Invalidating context with unfinished render pass");
-    m_CommandBuffer.Reset();
+    m_CommandBuffer.InvalidateState();
 }
 
 void DeviceContextVkImpl::SetIndexBuffer(IBuffer* pIndexBuffer, Uint64 ByteOffset, RESOURCE_STATE_TRANSITION_MODE StateTransitionMode)
@@ -3000,7 +3014,7 @@ void DeviceContextVkImpl::FinishCommandList(ICommandList** ppCommandList)
     DEV_CHECK_ERR(err == VK_SUCCESS, "Failed to end command buffer");
     (void)err;
 
-    CommandListVkImpl* pCmdListVk{NEW_RC_OBJ(m_CmdListAllocator, "CommandListVkImpl instance", CommandListVkImpl)(m_pDevice, this, vkCmdBuff)};
+    CommandListVkImpl* pCmdListVk{NEW_RC_OBJ(m_CmdListAllocator, "CommandListVkImpl instance", CommandListVkImpl)(m_pDevice, this, vkCmdBuff, *m_CmdPool)};
     pCmdListVk->QueryInterface(IID_CommandList, ppCommandList);
 
     m_CommandBuffer.Reset();

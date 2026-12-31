@@ -154,7 +154,7 @@ Bool DILIGENT_CALL_TYPE RayReconstructionDLSS::Execute(const ExecuteRayReconstru
     StateTransitionDesc UAVBarrier{R[Output]->GetTexture(), RESOURCE_STATE_UNORDERED_ACCESS,
                                    RESOURCE_STATE_UNORDERED_ACCESS, STATE_TRANSITION_FLAG_NONE};
     A.pContext->TransitionResourceStates(1, &UAVBarrier);
-    // Vulkan InvalidateState resets the native command-buffer handle, so submit it first.
+    // Submit the commands recorded by NGX, then forget the states that they have changed.
     A.pContext->Flush();
     A.pContext->InvalidateState();
     if (NVSDK_NGX_FAILED(Result))
