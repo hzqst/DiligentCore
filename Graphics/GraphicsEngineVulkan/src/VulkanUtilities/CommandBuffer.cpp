@@ -73,7 +73,7 @@ static VkAccessFlags AccessMaskFromImageLayout(VkImageLayout Layout,
 
         // must only be used as a read-only depth/stencil attachment in a VkFramebuffer and/or as a read-only image in a shader
         case VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL:
-            AccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+            AccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INPUT_ATTACHMENT_READ_BIT;
             break;
 
         // must only be used as a read-only image in a shader (which can be read as a sampled image,
