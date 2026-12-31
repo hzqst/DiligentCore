@@ -234,6 +234,16 @@ void CheckFullShadingRate(const std::vector<Pixel>& Pixels)
     });
 }
 
+// Checks that all pixels were drawn and that every 2x2 block was shaded once
+void CheckCoarseShadingRate(const std::vector<Pixel>& Pixels)
+{
+    CheckPixels(Pixels, [&](Uint32 x, Uint32 y) {
+        Pixel Expected = Pixels[size_t{y & ~1u} * RTSize + (x & ~1u)];
+        Expected[3]    = 255;
+        return Expected;
+    });
+}
+
 void SetRenderTarget(IDeviceContext* pContext, ITexture* pRenderTarget, ITextureView* pShadingRateMap = nullptr)
 {
     ITextureView* pRTVs[] = {pRenderTarget->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET)};
@@ -454,6 +464,9 @@ TEST_F(InvalidateStateTestD3D12, GraphicsPipeline)
 
 TEST_F(InvalidateStateTestD3D12, GraphicsRootSignature)
 {
+    if (!m_pInfoQueue)
+        GTEST_SKIP() << "This test requires the D3D12 debug layer";
+
     TestGraphics([](ID3D12GraphicsCommandList* pCmdList, IPipelineState* pOtherPSO) {
         pCmdList->SetGraphicsRootSignature(GetNativeRootSignature(pOtherPSO));
     });
@@ -461,6 +474,9 @@ TEST_F(InvalidateStateTestD3D12, GraphicsRootSignature)
 
 TEST_F(InvalidateStateTestD3D12, GraphicsDescriptorHeaps)
 {
+    if (!m_pInfoQueue)
+        GTEST_SKIP() << "This test requires the D3D12 debug layer";
+
     CComPtr<ID3D12DescriptorHeap> pHeap = CreateNativeDescriptorHeap();
     ASSERT_NE(nullptr, pHeap.p);
     TestGraphics([&](ID3D12GraphicsCommandList* pCmdList, IPipelineState*) {
@@ -484,6 +500,9 @@ TEST_F(InvalidateStateTestD3D12, ComputePipeline)
 
 TEST_F(InvalidateStateTestD3D12, ComputeRootSignature)
 {
+    if (!m_pInfoQueue)
+        GTEST_SKIP() << "This test requires the D3D12 debug layer";
+
     TestCompute([](ID3D12GraphicsCommandList* pCmdList, IPipelineState* pOtherPSO) {
         pCmdList->SetComputeRootSignature(GetNativeRootSignature(pOtherPSO));
     });
@@ -491,6 +510,9 @@ TEST_F(InvalidateStateTestD3D12, ComputeRootSignature)
 
 TEST_F(InvalidateStateTestD3D12, ComputeDescriptorHeaps)
 {
+    if (!m_pInfoQueue)
+        GTEST_SKIP() << "This test requires the D3D12 debug layer";
+
     CComPtr<ID3D12DescriptorHeap> pHeap = CreateNativeDescriptorHeap();
     ASSERT_NE(nullptr, pHeap.p);
     TestCompute([&](ID3D12GraphicsCommandList* pCmdList, IPipelineState*) {
@@ -569,10 +591,12 @@ TEST_F(InvalidateShadingRateTestD3D12, ShadingRate)
     RefCntAutoPtr<IPipelineState> pVRSPSO = CreateGraphicsPSO(m_pDevice, "Invalidate state test - variable rate", PixelParityPS, PIPELINE_SHADING_RATE_FLAG_PER_PRIMITIVE);
     ASSERT_NE(nullptr, pPSO);
     ASSERT_NE(nullptr, pVRSPSO);
+    RefCntAutoPtr<ITexture> pCoarseTarget = CreateRenderTarget(m_pDevice);
     RefCntAutoPtr<ITexture> pRenderTarget = CreateRenderTarget(m_pDevice);
+    ASSERT_NE(nullptr, pCoarseTarget);
     ASSERT_NE(nullptr, pRenderTarget);
 
-    SetRenderTarget(m_pContext, pRenderTarget);
+    SetRenderTarget(m_pContext, pCoarseTarget);
     m_pContext->SetShadingRate(SHADING_RATE_2X2, SHADING_RATE_COMBINER_PASSTHROUGH, SHADING_RATE_COMBINER_PASSTHROUGH);
     Draw(m_pContext, pVRSPSO);
 
@@ -581,6 +605,7 @@ TEST_F(InvalidateShadingRateTestD3D12, ShadingRate)
     SetRenderTarget(m_pContext, pRenderTarget);
     Draw(m_pContext, pPSO);
 
+    CheckCoarseShadingRate(ReadRenderTarget(m_pDevice, m_pContext, pCoarseTarget));
     CheckFullShadingRate(ReadRenderTarget(m_pDevice, m_pContext, pRenderTarget));
 }
 
@@ -612,12 +637,48 @@ TEST_F(InvalidateShadingRateTestD3D12, ShadingRateMap)
     // The pipeline must use variable shading rate, or the engine disables the combiners
     RefCntAutoPtr<IPipelineState> pPSO = CreateGraphicsPSO(m_pDevice, "Invalidate state test - variable rate", PixelParityPS, PIPELINE_SHADING_RATE_FLAG_PER_PRIMITIVE);
     ASSERT_NE(nullptr, pPSO);
+    RefCntAutoPtr<ITexture> pCoarseTarget = CreateRenderTarget(m_pDevice);
     RefCntAutoPtr<ITexture> pRenderTarget = CreateRenderTarget(m_pDevice);
+    ASSERT_NE(nullptr, pCoarseTarget);
     ASSERT_NE(nullptr, pRenderTarget);
 
-    DrawWithShadingRateMap(pRenderTarget);
+    DrawWithShadingRateMap(pCoarseTarget);
     if (HasFatalFailure())
         return;
+
+    m_pContext->InvalidateState();
+
+    SetRenderTarget(m_pContext, pRenderTarget);
+    UseShadingRateMap();
+    Draw(m_pContext, pPSO);
+
+    CheckCoarseShadingRate(ReadRenderTarget(m_pDevice, m_pContext, pCoarseTarget));
+    CheckFullShadingRate(ReadRenderTarget(m_pDevice, m_pContext, pRenderTarget));
+}
+
+// Unlike the previous test, the engine does not know that there is a shading rate map in the command list
+TEST_F(InvalidateShadingRateTestD3D12, NativeShadingRateMap)
+{
+    if (!IsTextureBasedShadingRateSupported())
+        GTEST_SKIP() << "Shading rate texture is not supported by this device";
+
+    RefCntAutoPtr<IPipelineState> pPSO = CreateGraphicsPSO(m_pDevice, "Invalidate state test - variable rate", PixelParityPS, PIPELINE_SHADING_RATE_FLAG_PER_PRIMITIVE);
+    ASSERT_NE(nullptr, pPSO);
+    RefCntAutoPtr<ITexture> pRenderTarget   = CreateRenderTarget(m_pDevice);
+    RefCntAutoPtr<ITexture> pShadingRateMap = CreateShadingRateMap();
+    ASSERT_NE(nullptr, pRenderTarget);
+    ASSERT_NE(nullptr, pShadingRateMap);
+
+    // Start with a new command list
+    m_pContext->Flush();
+
+    StateTransitionDesc Barrier{pShadingRateMap, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_SHADING_RATE, STATE_TRANSITION_FLAG_UPDATE_STATE};
+    m_pContext->TransitionResourceStates(1, &Barrier);
+
+    CComPtr<ID3D12GraphicsCommandList5> pCmdList5;
+    ASSERT_HRESULT_SUCCEEDED(GetNativeCommandList(m_pContext)->QueryInterface(IID_PPV_ARGS(&pCmdList5)));
+    pCmdList5->RSSetShadingRateImage(static_cast<ID3D12Resource*>(reinterpret_cast<void*>(pShadingRateMap->GetNativeHandle())));
+    pCmdList5.Release();
 
     m_pContext->InvalidateState();
 
@@ -633,7 +694,9 @@ void InvalidateShadingRateTestD3D12::TestRenderPass(bool InvalidateState)
     if (!IsTextureBasedShadingRateSupported())
         GTEST_SKIP() << "Shading rate texture is not supported by this device";
 
+    RefCntAutoPtr<ITexture> pCoarseTarget = CreateRenderTarget(m_pDevice);
     RefCntAutoPtr<ITexture> pRenderTarget = CreateRenderTarget(m_pDevice);
+    ASSERT_NE(nullptr, pCoarseTarget);
     ASSERT_NE(nullptr, pRenderTarget);
 
     RenderPassAttachmentDesc Attachment;
@@ -671,7 +734,7 @@ void InvalidateShadingRateTestD3D12::TestRenderPass(bool InvalidateState)
     RefCntAutoPtr<IPipelineState> pPSO = CreateGraphicsPSO(m_pDevice, "Invalidate state test - render pass", PixelParityPS, PIPELINE_SHADING_RATE_FLAG_PER_PRIMITIVE, pRenderPass);
     ASSERT_NE(nullptr, pPSO);
 
-    DrawWithShadingRateMap(pRenderTarget);
+    DrawWithShadingRateMap(pCoarseTarget);
     if (HasFatalFailure())
         return;
 
@@ -690,6 +753,7 @@ void InvalidateShadingRateTestD3D12::TestRenderPass(bool InvalidateState)
     Draw(m_pContext, pPSO);
     m_pContext->EndRenderPass();
 
+    CheckCoarseShadingRate(ReadRenderTarget(m_pDevice, m_pContext, pCoarseTarget));
     CheckFullShadingRate(ReadRenderTarget(m_pDevice, m_pContext, pRenderTarget));
 }
 

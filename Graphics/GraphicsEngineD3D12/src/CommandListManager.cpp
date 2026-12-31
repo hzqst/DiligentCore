@@ -56,6 +56,8 @@ void CommandListManager::CreateNewCommandList(ID3D12GraphicsCommandList** List, 
         {
 #ifdef D3D12_H_HAS_MESH_SHADER
             __uuidof(ID3D12GraphicsCommandList6),
+#endif
+#ifdef NTDDI_WIN10_19H1
             __uuidof(ID3D12GraphicsCommandList5),
 #endif
             __uuidof(ID3D12GraphicsCommandList4),
