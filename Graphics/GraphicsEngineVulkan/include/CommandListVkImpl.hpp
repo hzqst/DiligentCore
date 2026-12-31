@@ -34,6 +34,11 @@
 #include "VulkanUtilities/VulkanHeaders.h"
 #include "CommandListBase.hpp"
 
+namespace VulkanUtilities
+{
+class CommandBufferPool;
+}
+
 namespace Diligent
 {
 
@@ -43,14 +48,16 @@ class CommandListVkImpl final : public CommandListBase<EngineVkImplTraits>
 public:
     using TCommandListBase = CommandListBase<EngineVkImplTraits>;
 
-    CommandListVkImpl(IReferenceCounters*  pRefCounters,
-                      RenderDeviceVkImpl*  pDevice,
-                      DeviceContextVkImpl* pDeferredCtx,
-                      VkCommandBuffer      vkCmdBuff) :
+    CommandListVkImpl(IReferenceCounters*                 pRefCounters,
+                      RenderDeviceVkImpl*                 pDevice,
+                      DeviceContextVkImpl*                pDeferredCtx,
+                      VkCommandBuffer                     vkCmdBuff,
+                      VulkanUtilities::CommandBufferPool& CmdPool) :
         // clang-format off
         TCommandListBase {pRefCounters, pDevice, pDeferredCtx},
         m_pDeferredCtx   {pDeferredCtx},
-        m_vkCmdBuff      {vkCmdBuff   }
+        m_vkCmdBuff      {vkCmdBuff   },
+        m_pCmdPool       {&CmdPool    }
     // clang-format on
     {
     }
@@ -60,16 +67,25 @@ public:
         VERIFY(m_vkCmdBuff == VK_NULL_HANDLE && !m_pDeferredCtx, "Destroying command list that was never executed");
     }
 
-    void Close(RefCntAutoPtr<IDeviceContext>& outDeferredCtx, VkCommandBuffer& outVkCmdBuff)
+    void Close(RefCntAutoPtr<IDeviceContext>&       outDeferredCtx,
+               VkCommandBuffer&                     outVkCmdBuff,
+               VulkanUtilities::CommandBufferPool*& outCmdPool)
     {
         outVkCmdBuff   = m_vkCmdBuff;
         outDeferredCtx = std::move(m_pDeferredCtx);
+        outCmdPool     = m_pCmdPool;
         m_vkCmdBuff    = VK_NULL_HANDLE;
+        m_pCmdPool     = nullptr;
     }
 
 private:
     RefCntAutoPtr<IDeviceContext> m_pDeferredCtx;
     VkCommandBuffer               m_vkCmdBuff;
+
+    // The pool that the command buffer was allocated from. It is owned by the deferred context.
+    // The current pool of the context can't be used when the list is executed because the context
+    // may already be recording commands for another queue family.
+    VulkanUtilities::CommandBufferPool* m_pCmdPool;
 };
 
 } // namespace Diligent

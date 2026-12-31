@@ -205,4 +205,203 @@ TEST(DeviceContextTest, ReadbackPreservesLatestSubmission)
     }
 }
 
+
+void CreateCopyBuffers(IRenderDevice* pDevice, Uint64 Size, Uint64 ImmediateContextMask, IBuffer** ppSource, IBuffer** ppReadback)
+{
+    BufferDesc Desc;
+    Desc.Name                 = "Device context test source buffer";
+    Desc.Size                 = Size;
+    Desc.Usage                = USAGE_DEFAULT;
+    Desc.BindFlags            = BIND_UNIFORM_BUFFER;
+    Desc.ImmediateContextMask = ImmediateContextMask;
+    pDevice->CreateBuffer(Desc, nullptr, ppSource);
+
+    Desc.Name           = "Device context test readback buffer";
+    Desc.Usage          = USAGE_STAGING;
+    Desc.BindFlags      = BIND_NONE;
+    Desc.CPUAccessFlags = CPU_ACCESS_READ;
+    pDevice->CreateBuffer(Desc, nullptr, ppReadback);
+}
+
+using CopyTestData = std::array<Uint32, 256>;
+
+CopyTestData GetCopyTestData(Uint32 FirstValue)
+{
+    CopyTestData Data{};
+    for (Uint32 i = 0; i < Data.size(); ++i)
+        Data[i] = FirstValue + i;
+    return Data;
+}
+
+void RecordCopy(IDeviceContext* pContext, IBuffer* pSource, IBuffer* pReadback, const CopyTestData& Data)
+{
+    pContext->UpdateBuffer(pSource, 0, sizeof(Data), Data.data(), RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    pContext->CopyBuffer(pSource, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
+                         pReadback, 0, sizeof(Data), RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+}
+
+// The GPU must have finished the copy
+void CheckReadback(IDeviceContext* pContext, IBuffer* pReadback, const CopyTestData& Expected)
+{
+    void* pData = nullptr;
+    pContext->MapBuffer(pReadback, MAP_READ, MAP_FLAG_DO_NOT_WAIT, pData);
+    ASSERT_NE(pData, nullptr);
+    CopyTestData Actual{};
+    std::memcpy(Actual.data(), pData, sizeof(Actual));
+    pContext->UnmapBuffer(pReadback, MAP_READ);
+    EXPECT_EQ(Expected, Actual);
+}
+
+// InvalidateState() must only reset the cached state. The commands that have already been
+// recorded must be executed by the next flush, even if no other commands are recorded after them.
+TEST(DeviceContextTest, InvalidateStateKeepsCommands)
+{
+    GPUTestingEnvironment* pEnv     = GPUTestingEnvironment::GetInstance();
+    IRenderDevice*         pDevice  = pEnv->GetDevice();
+    IDeviceContext*        pContext = pEnv->GetDeviceContext();
+
+    GPUTestingEnvironment::ScopedReset EnvironmentAutoReset;
+
+    RefCntAutoPtr<IBuffer> pSource;
+    RefCntAutoPtr<IBuffer> pReadback;
+    CreateCopyBuffers(pDevice, sizeof(CopyTestData), 1, &pSource, &pReadback);
+    ASSERT_NE(pSource, nullptr);
+    ASSERT_NE(pReadback, nullptr);
+
+    for (Uint32 Iteration = 0; Iteration < 4; ++Iteration)
+    {
+        SCOPED_TRACE(Iteration);
+        const CopyTestData Data = GetCopyTestData((Iteration + 1) * 1024);
+        RecordCopy(pContext, pSource, pReadback, Data);
+        pContext->InvalidateState();
+        pContext->WaitForIdle();
+        CheckReadback(pContext, pReadback, Data);
+    }
+}
+
+// Same as above, but the context is invalidated while render targets are bound and cleared.
+TEST(DeviceContextTest, InvalidateStateKeepsClears)
+{
+    GPUTestingEnvironment* pEnv     = GPUTestingEnvironment::GetInstance();
+    IRenderDevice*         pDevice  = pEnv->GetDevice();
+    IDeviceContext*        pContext = pEnv->GetDeviceContext();
+
+    if (pDevice->GetDeviceInfo().IsWebGPUDevice())
+        GTEST_SKIP() << "InvalidateState() currently discards pending clears in WebGPU";
+
+    GPUTestingEnvironment::ScopedReset EnvironmentAutoReset;
+
+    TextureDesc Desc;
+    Desc.Name      = "Device context test render target";
+    Desc.Type      = RESOURCE_DIM_TEX_2D;
+    Desc.Width     = 16;
+    Desc.Height    = 16;
+    Desc.Format    = TEX_FORMAT_RGBA8_UNORM;
+    Desc.BindFlags = BIND_RENDER_TARGET;
+    RefCntAutoPtr<ITexture> pRenderTarget;
+    pDevice->CreateTexture(Desc, nullptr, &pRenderTarget);
+    ASSERT_NE(pRenderTarget, nullptr);
+
+    Desc.Name           = "Device context test staging texture";
+    Desc.Usage          = USAGE_STAGING;
+    Desc.BindFlags      = BIND_NONE;
+    Desc.CPUAccessFlags = CPU_ACCESS_READ;
+    RefCntAutoPtr<ITexture> pStagingTexture;
+    pDevice->CreateTexture(Desc, nullptr, &pStagingTexture);
+    ASSERT_NE(pStagingTexture, nullptr);
+
+    ITextureView* pRTV         = pRenderTarget->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+    const float   ClearColor[] = {1.f, 0.f, 1.f, 0.f};
+    pContext->SetRenderTargets(1, &pRTV, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    pContext->ClearRenderTarget(pRTV, ClearColor, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    pContext->InvalidateState();
+
+    CopyTextureAttribs CopyAttribs{pRenderTarget, RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
+                                   pStagingTexture, RESOURCE_STATE_TRANSITION_MODE_TRANSITION};
+    pContext->CopyTexture(CopyAttribs);
+    pContext->InvalidateState();
+    pContext->WaitForIdle();
+
+    MappedTextureSubresource MappedData;
+    pContext->MapTextureSubresource(pStagingTexture, 0, 0, MAP_READ, MAP_FLAG_DO_NOT_WAIT, nullptr, MappedData);
+    ASSERT_NE(MappedData.pData, nullptr);
+    const std::array<Uint8, 4> Expected{255, 0, 255, 0};
+    std::array<Uint8, 4>       Actual{};
+    std::memcpy(Actual.data(), MappedData.pData, sizeof(Actual));
+    pContext->UnmapTextureSubresource(pStagingTexture, 0, 0);
+    EXPECT_EQ(Expected, Actual);
+}
+
+// A deferred context can start recording commands for another queue before the previous
+// command list is executed. The command buffers must not be reused for the wrong queue:
+// in Vulkan, the validation layer reports an error that fails the test.
+TEST(DeviceContextTest, DeferredContextWithDifferentQueues)
+{
+    GPUTestingEnvironment* pEnv    = GPUTestingEnvironment::GetInstance();
+    IRenderDevice*         pDevice = pEnv->GetDevice();
+
+    if (pEnv->GetNumDeferredContexts() == 0)
+        GTEST_SKIP() << "Deferred contexts are not supported by this device";
+
+    std::array<IDeviceContext*, 2> pImmediateCtxs{pEnv->GetDeviceContext(0), nullptr};
+    for (Uint32 i = 1; i < pEnv->GetNumImmediateContexts() && pImmediateCtxs[1] == nullptr; ++i)
+    {
+        if (pEnv->GetDeviceContext(i)->GetDesc().QueueId != pImmediateCtxs[0]->GetDesc().QueueId)
+            pImmediateCtxs[1] = pEnv->GetDeviceContext(i);
+    }
+    if (pImmediateCtxs[1] == nullptr)
+        GTEST_SKIP() << "This device does not have contexts with different queues";
+
+    GPUTestingEnvironment::ScopedReset EnvironmentAutoReset;
+
+    // Use a new context: command buffers that other tests have left in the pools of
+    // an existing one would be reused first and could hide the problem.
+    RefCntAutoPtr<IDeviceContext> pDeferredCtx;
+    pDevice->CreateDeferredContext(&pDeferredCtx);
+    ASSERT_NE(pDeferredCtx, nullptr);
+
+    std::array<RefCntAutoPtr<IBuffer>, 2> pSources;
+    std::array<RefCntAutoPtr<IBuffer>, 2> pReadbacks;
+    for (size_t i = 0; i < pImmediateCtxs.size(); ++i)
+    {
+        CreateCopyBuffers(pDevice, sizeof(CopyTestData), Uint64{1} << pImmediateCtxs[i]->GetDesc().ContextId, &pSources[i], &pReadbacks[i]);
+        ASSERT_NE(pSources[i], nullptr);
+        ASSERT_NE(pReadbacks[i], nullptr);
+    }
+
+    for (Uint32 Iteration = 0; Iteration < 4; ++Iteration)
+    {
+        SCOPED_TRACE(Iteration);
+
+        std::array<CopyTestData, 2>                Data;
+        std::array<RefCntAutoPtr<ICommandList>, 2> pCmdLists;
+        for (Uint32 i = 0; i < pImmediateCtxs.size(); ++i)
+        {
+            Data[i] = GetCopyTestData((Iteration * 2 + i + 1) * 1024);
+            pDeferredCtx->Begin(pImmediateCtxs[i]->GetDesc().ContextId);
+            RecordCopy(pDeferredCtx, pSources[i], pReadbacks[i], Data[i]);
+            pDeferredCtx->FinishCommandList(&pCmdLists[i]);
+            ASSERT_NE(pCmdLists[i], nullptr);
+        }
+
+        for (size_t i = 0; i < pImmediateCtxs.size(); ++i)
+        {
+            ICommandList* pCmdList = pCmdLists[i];
+            pImmediateCtxs[i]->ExecuteCommandLists(1, &pCmdList);
+            pCmdLists[i].Release();
+        }
+        pDeferredCtx->FinishFrame();
+
+        for (size_t i = 0; i < pImmediateCtxs.size(); ++i)
+        {
+            pImmediateCtxs[i]->WaitForIdle();
+            CheckReadback(pImmediateCtxs[i], pReadbacks[i], Data[i]);
+            pImmediateCtxs[i]->FinishFrame();
+        }
+
+        // Return the command buffers to the pools, so that the next iteration reuses them
+        pDevice->ReleaseStaleResources();
+    }
+}
+
 } // namespace

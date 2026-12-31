@@ -1191,7 +1191,13 @@ void DeviceContextD3D12Impl::InvalidateState()
         LOG_WARNING_MESSAGE("Invalidating context that has outstanding commands in it. Call Flush() to submit commands for execution");
 
     TDeviceContextBase::InvalidateState();
+
+    // Only the cached state is invalidated. Commands that have already been recorded
+    // stay in the command list and must be submitted by the next flush.
+    const size_t NumCommands = m_State.NumCommands;
+
     m_State             = {};
+    m_State.NumCommands = NumCommands;
     m_GraphicsResources = {};
     m_ComputeResources  = {};
 }

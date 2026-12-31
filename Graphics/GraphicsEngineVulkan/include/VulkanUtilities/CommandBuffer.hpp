@@ -393,6 +393,19 @@ public:
         vkEndCommandBuffer(m_VkCmdBuffer);
     }
 
+    /// Clears the cached state, but keeps the command buffer with everything that
+    /// belongs to its contents: the pending barriers and the active queries.
+    __forceinline void InvalidateState()
+    {
+        VERIFY(!IsInRenderScope(), "Invalidating the state of the command buffer with unfinished render pass");
+
+        StateCache NewState;
+        NewState.InsidePassQueries  = m_State.InsidePassQueries;
+        NewState.OutsidePassQueries = m_State.OutsidePassQueries;
+
+        m_State = NewState;
+    }
+
     __forceinline void Reset()
     {
         m_VkCmdBuffer = VK_NULL_HANDLE;
