@@ -3142,7 +3142,7 @@ void DeviceContextVkImpl::EndQuery(IQuery* pQuery)
         }
         else
         {
-            if (!m_CommandBuffer.GetState().RenderPass)
+            if (!m_CommandBuffer.IsInRenderScope())
                 LOG_ERROR_MESSAGE("The query was started inside render pass, but is being ended outside of render pass. "
                                   "Vulkan requires that a query must either begin and end inside the same "
                                   "subpass of a render pass instance, or must both begin and end outside of a render pass "
@@ -3168,6 +3168,8 @@ void DeviceContextVkImpl::TransitionImageLayout(ITexture* pTexture, VkImageLayou
     RESOURCE_STATE NewState = VkImageLayoutToResourceState(NewLayout);
     if (!pTextureVk->CheckState(NewState))
     {
+        // Pending clears must be recorded before the layout changes
+        CommitDynamicRenderPassIfClearsPending();
         TransitionTextureState(*pTextureVk, RESOURCE_STATE_UNKNOWN, NewState, STATE_TRANSITION_FLAG_UPDATE_STATE);
     }
 }
@@ -3304,6 +3306,30 @@ void DeviceContextVkImpl::BufferMemoryBarrier(IBuffer* pBuffer, VkAccessFlags Ne
 VkCommandBuffer DeviceContextVkImpl::GetVkCommandBuffer()
 {
     EnsureVkCmdBuffer();
+    // Commit pending clears and end the render scope started by the engine, so that the application can
+    // record any native command. Keep the scope open inside a render pass started by the application, or
+    // if there is an active query that was started in this scope and thus must be ended in it.
+    if (m_pActiveRenderPass == nullptr && m_CommandBuffer.GetState().InsidePassQueries == 0)
+    {
+        const bool HasRenderScope = m_CommandBuffer.IsInRenderScope() || (m_DynamicRenderingInfo && m_DynamicRenderingInfo->HasClears());
+        EndRenderScope();
+        if (HasRenderScope)
+        {
+            // Rendering to the same attachments may resume after the native commands. There is no implicit
+            // dependency between two render scopes, and the attachment states do not change.
+            constexpr VkPipelineStageFlags AttachmentStages =
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+            constexpr VkAccessFlags AttachmentWrites =
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            constexpr VkAccessFlags AttachmentReads =
+                VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+            m_CommandBuffer.MemoryBarrier(AttachmentWrites, AttachmentReads | AttachmentWrites, AttachmentStages, AttachmentStages);
+        }
+    }
     m_CommandBuffer.FlushBarriers();
     return m_CommandBuffer.GetVkCmdBuffer();
 }
