@@ -107,6 +107,11 @@ DILIGENT_BEGIN_INTERFACE(ISwapChain, IObject)
     /// backend it always returns the same pointer. For OpenGL/GLES backends
     /// the method returns null.
     ///
+    /// For Direct3D11, Direct3D12 and Vulkan backends, the method returns null if the swap chain
+    /// could not be resized or recreated, for example because the device is out of memory.
+    /// The application should skip rendering to the swap chain and call Resize() to try again,
+    /// which may be done with the same size.
+    ///
     /// For WebGPU, the back buffer is acquired on demand and is valid until Present()
     /// or Resize(). The method may return null if no surface texture is available;
     /// the application should skip rendering and retry on a subsequent frame.

@@ -101,7 +101,8 @@ protected:
         if (NewWidth != 0 && NewHeight != 0 &&
             (m_SwapChainDesc.Width != NewWidth ||
              m_SwapChainDesc.Height != NewHeight ||
-             m_DesiredPreTransform != NewPreTransform))
+             m_DesiredPreTransform != NewPreTransform ||
+             m_UpdateFailed))
         {
             m_SwapChainDesc.Width  = NewWidth;
             m_SwapChainDesc.Height = NewHeight;
@@ -125,6 +126,10 @@ protected:
 
     /// Desired surface pre-transformation.
     SURFACE_TRANSFORM m_DesiredPreTransform = SURFACE_TRANSFORM_OPTIMAL;
+
+    /// Indicates that the last attempt to resize or recreate the swap chain failed and
+    /// that the swap chain has no buffers. Resize() then tries again even if the size is the same.
+    bool m_UpdateFailed = false;
 };
 
 } // namespace Diligent

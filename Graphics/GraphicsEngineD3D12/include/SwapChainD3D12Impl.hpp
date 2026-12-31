@@ -68,6 +68,10 @@ public:
     /// Implementation of ISwapChain::GetCurrentBackBufferRTV() in Direct3D12 backend.
     virtual ITextureViewD3D12* DILIGENT_CALL_TYPE GetCurrentBackBufferRTV() override final
     {
+        // There are no buffers if the swap chain could not be resized or recreated
+        if (m_pBackBufferRTV.empty())
+            return nullptr;
+
         auto CurrentBackBufferIndex = m_pSwapChain->GetCurrentBackBufferIndex();
         VERIFY_EXPR(CurrentBackBufferIndex >= 0 && CurrentBackBufferIndex < m_SwapChainDesc.BufferCount);
         return m_pBackBufferRTV[CurrentBackBufferIndex];
