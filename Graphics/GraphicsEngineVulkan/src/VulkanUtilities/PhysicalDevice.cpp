@@ -359,6 +359,46 @@ PhysicalDevice::PhysicalDevice(const CreateInfo& CI) :
             m_ExtFeatures.ComputeShaderDerivatives.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR;
         }
 
+        if (IsExtensionSupported(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME))
+        {
+            *NextFeat = &m_ExtFeatures.SubgroupSizeControl;
+            NextFeat  = &m_ExtFeatures.SubgroupSizeControl.pNext;
+
+            m_ExtFeatures.SubgroupSizeControl.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT;
+        }
+
+        if (IsExtensionSupported(VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME))
+        {
+            *NextFeat = &m_ExtFeatures.ShaderIntegerDotProduct;
+            NextFeat  = &m_ExtFeatures.ShaderIntegerDotProduct.pNext;
+
+            m_ExtFeatures.ShaderIntegerDotProduct.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES_KHR;
+        }
+
+        if (IsExtensionSupported(VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME))
+        {
+            *NextFeat = &m_ExtFeatures.VulkanMemoryModel;
+            NextFeat  = &m_ExtFeatures.VulkanMemoryModel.pNext;
+
+            m_ExtFeatures.VulkanMemoryModel.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES_KHR;
+        }
+
+        if (IsExtensionSupported(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME))
+        {
+            *NextFeat = &m_ExtFeatures.CooperativeMatrix;
+            NextFeat  = &m_ExtFeatures.CooperativeMatrix.pNext;
+
+            m_ExtFeatures.CooperativeMatrix.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+        }
+
+        if (IsExtensionSupported(VK_EXT_SHADER_FLOAT8_EXTENSION_NAME))
+        {
+            *NextFeat = &m_ExtFeatures.ShaderFloat8;
+            NextFeat  = &m_ExtFeatures.ShaderFloat8.pNext;
+
+            m_ExtFeatures.ShaderFloat8.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT;
+        }
+
         const bool HostImageCopySupported = IsExtensionSupported(VK_EXT_HOST_IMAGE_COPY_EXTENSION_NAME);
         if (HostImageCopySupported)
         {

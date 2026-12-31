@@ -17,6 +17,11 @@ if(PLATFORM_WIN32 AND NOT MINGW_BUILD AND (CMAKE_SIZEOF_VOID_P EQUAL 8) AND ("${
 endif()
 # Graphics/CMakeLists.txt enables DLSS on Linux x86_64 with Vulkan, where NGX ships its Linux loader.
 
+# AMD ships the FFX runtime for Windows x64 only.
+if(PLATFORM_WIN32 AND NOT MINGW_BUILD AND (CMAKE_SIZEOF_VOID_P EQUAL 8) AND NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "ARM" AND (D3D12_SUPPORTED OR VULKAN_SUPPORTED))
+    set(DILIGENT_FFX_SUPPORTED TRUE CACHE INTERNAL "AMD FSR SDK (FidelityFX API) is supported on Windows x64")
+endif()
+
 if(${DILIGENT_NO_DLSS})
     set(DILIGENT_DLSS_SUPPORTED FALSE CACHE INTERNAL "DLSS is forcibly disabled")
 endif()
@@ -25,6 +30,29 @@ if(${DILIGENT_NO_DSR})
 endif()
 if(${DILIGENT_NO_FSR})
     set(DILIGENT_FSR_SUPPORTED FALSE CACHE INTERNAL "FSR is forcibly disabled")
+endif()
+
+if(${DILIGENT_NO_FFX})
+    set(DILIGENT_FFX_SUPPORTED FALSE CACHE INTERNAL "AMD FSR SDK (FidelityFX API) is forcibly disabled")
+endif()
+
+if(DILIGENT_FFX_SUPPORTED)
+    # Fetch AMD FSR SDK headers and runtime
+    include(FetchContent)
+    FetchContent_Declare(ffx-sdk
+        GIT_REPOSITORY https://github.com/hzqst/ffx-sdk.git
+        GIT_TAG 21f9fd5c9fd8ef43814be125530f79abd4393340
+    )
+    FetchContent_MakeAvailable(ffx-sdk)
+    # Do not unset the variable: that would expose the cached list of the previous configuration.
+    set(DILIGENT_FFX_BACKENDS "")
+    if(D3D12_SUPPORTED)
+        list(APPEND DILIGENT_FFX_BACKENDS dx12)
+    endif()
+    if(VULKAN_SUPPORTED)
+        list(APPEND DILIGENT_FFX_BACKENDS vk)
+    endif()
+    set(DILIGENT_FFX_BACKENDS ${DILIGENT_FFX_BACKENDS} CACHE INTERNAL "FFX backends used by the SuperResolution module")
 endif()
 
 if(DILIGENT_DSR_SUPPORTED)
@@ -103,6 +131,17 @@ if(DILIGENT_DLSS_SUPPORTED)
     endif()
 endif()
 
+if(DILIGENT_FFX_SUPPORTED)
+    list(APPEND INCLUDE include/SuperResolutionFFX.hpp)
+    list(APPEND SOURCE src/SuperResolutionFFX.cpp)
+    if(D3D12_SUPPORTED)
+        list(APPEND SOURCE src/FFXProviderD3D12.cpp)
+    endif()
+    if(VULKAN_SUPPORTED)
+        list(APPEND SOURCE src/FFXProviderVk.cpp)
+    endif()
+endif()
+
 if (DILIGENT_DSR_SUPPORTED)
     if (D3D12_SUPPORTED)
         list(APPEND SOURCE src/DSRProviderD3D12.cpp)
@@ -170,6 +209,15 @@ if(DILIGENT_FSR_SUPPORTED)
     target_include_directories(Diligent-SuperResolution-static PRIVATE ${FSR_SHADER_OUTPUT_DIR})
 endif()
 
+if(DILIGENT_FFX_SUPPORTED)
+    if(D3D12_SUPPORTED)
+        target_compile_definitions(Diligent-SuperResolution-static PRIVATE DILIGENT_FFX_D3D12_SUPPORTED=1)
+    endif()
+    if(VULKAN_SUPPORTED)
+        target_compile_definitions(Diligent-SuperResolution-static PRIVATE DILIGENT_FFX_VK_SUPPORTED=1)
+    endif()
+endif()
+
 target_compile_definitions(Diligent-SuperResolution-shared PUBLIC DILIGENT_SUPER_RESOLUTION_SHARED=1)
 
 target_link_libraries(Diligent-SuperResolution-static
@@ -200,6 +248,17 @@ if(DILIGENT_DLSS_SUPPORTED)
     if(VULKAN_SUPPORTED)
         target_link_libraries(Diligent-SuperResolution-static PRIVATE Diligent-GraphicsEngineVk-static Vulkan::Headers)
     endif()
+endif()
+
+if(DILIGENT_FFX_SUPPORTED)
+    target_link_libraries(Diligent-SuperResolution-static PRIVATE FFX-Headers)
+    if(D3D12_SUPPORTED)
+        target_link_libraries(Diligent-SuperResolution-static PRIVATE Diligent-GraphicsEngineD3D12Interface)
+    endif()
+    if(VULKAN_SUPPORTED)
+        target_link_libraries(Diligent-SuperResolution-static PRIVATE Diligent-GraphicsEngineVk-static Vulkan::Headers)
+    endif()
+    copy_ffx_upscaler_dlls(Diligent-SuperResolution-shared ${DILIGENT_FFX_BACKENDS})
 endif()
 
 target_link_libraries(Diligent-SuperResolution-shared
@@ -249,4 +308,9 @@ set_common_target_properties(Diligent-SuperResolution-shared)
 if(DILIGENT_INSTALL_CORE)
     install_core_lib(Diligent-SuperResolution-shared)
     install_core_lib(Diligent-SuperResolution-static)
+    if(DILIGENT_FFX_SUPPORTED)
+        # The module looks for the FFX runtime next to itself.
+        get_ffx_upscaler_dlls(FFX_RUNTIME_DLLS ${DILIGENT_FFX_BACKENDS})
+        install(FILES ${FFX_RUNTIME_DLLS} DESTINATION "${CMAKE_INSTALL_BINDIR}/${DILIGENT_CORE_DIR}/$<CONFIG>")
+    endif()
 endif()

@@ -71,6 +71,11 @@ public:
         VkPhysicalDeviceHostImageCopyFeaturesEXT             HostImageCopy             = {};
         VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR FragmentShaderBarycentric = {};
         VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR  ComputeShaderDerivatives  = {};
+        VkPhysicalDeviceSubgroupSizeControlFeaturesEXT       SubgroupSizeControl       = {};
+        VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR   ShaderIntegerDotProduct   = {};
+        VkPhysicalDeviceVulkanMemoryModelFeaturesKHR         VulkanMemoryModel         = {};
+        VkPhysicalDeviceCooperativeMatrixFeaturesKHR         CooperativeMatrix         = {};
+        VkPhysicalDeviceShaderFloat8FeaturesEXT              ShaderFloat8              = {};
 
 
         bool Spirv14              = false; // Ray tracing requires Vulkan 1.2 or SPIRV 1.4 extension

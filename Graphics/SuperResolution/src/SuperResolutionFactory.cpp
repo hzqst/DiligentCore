@@ -52,6 +52,14 @@ std::unique_ptr<SuperResolutionProvider> CreateDLSSProviderVk(IRenderDevice* pDe
 std::unique_ptr<SuperResolutionProvider> CreateDSRProviderD3D12(IRenderDevice* pDevice);
 #endif
 
+#if DILIGENT_FFX_D3D12_SUPPORTED
+std::unique_ptr<SuperResolutionProvider> CreateFFXProviderD3D12(IRenderDevice* pDevice);
+#endif
+
+#if DILIGENT_FFX_VK_SUPPORTED
+std::unique_ptr<SuperResolutionProvider> CreateFFXProviderVk(IRenderDevice* pDevice);
+#endif
+
 #if DILIGENT_METALFX_SUPPORTED
 std::unique_ptr<SuperResolutionProvider> CreateMetalFXProvider(IRenderDevice* pDevice);
 #endif
@@ -103,6 +111,12 @@ public:
 #endif
 #ifdef DILIGENT_DSR_D3D12_SUPPORTED
         AddProvider([&]() { return CreateDSRProviderD3D12(CI.pDevice); }, "DirectSR D3D12");
+#endif
+#ifdef DILIGENT_FFX_D3D12_SUPPORTED
+        AddProvider([&]() { return CreateFFXProviderD3D12(CI.pDevice); }, "FFX D3D12");
+#endif
+#ifdef DILIGENT_FFX_VK_SUPPORTED
+        AddProvider([&]() { return CreateFFXProviderVk(CI.pDevice); }, "FFX Vulkan");
 #endif
 #ifdef DILIGENT_METALFX_SUPPORTED
         AddProvider([&]() { return CreateMetalFXProvider(CI.pDevice); }, "MetalFX");
