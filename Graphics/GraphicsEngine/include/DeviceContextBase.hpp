@@ -1029,8 +1029,6 @@ inline bool DeviceContextBase<ImplementationTraits>::SetRenderTargets(const SetR
         return false;
     }
 
-    m_pBoundShadingRateMap.Release();
-
     bool bBindRenderTargets = false;
     m_FramebufferWidth      = 0;
     m_FramebufferHeight     = 0;
@@ -1177,7 +1175,9 @@ inline bool DeviceContextBase<ImplementationTraits>::SetRenderTargets(const SetR
 #endif
     }
 
-    if (m_pBoundShadingRateMap != Attribs.pShadingRateMap)
+    // Always rebind the render targets when a shading rate map is used, even if it is the same map:
+    // the backend may need to transition it back to the shading rate state.
+    if (m_pBoundShadingRateMap != nullptr || Attribs.pShadingRateMap != nullptr)
     {
         m_pBoundShadingRateMap = Attribs.pShadingRateMap;
         bBindRenderTargets     = true;
