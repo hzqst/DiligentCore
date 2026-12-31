@@ -90,6 +90,8 @@ protected:
         m_pContext->Flush();
         m_pContext->InvalidateState();
 
+        // Make the initial color available to the render passes of the tests
+        m_pContext->TransitionResourceState(StateTransitionDesc{m_pRenderTarget, RESOURCE_STATE_RENDER_TARGET, RESOURCE_STATE_RENDER_TARGET, STATE_TRANSITION_FLAG_UPDATE_STATE});
         m_pContext->TransitionResourceState(StateTransitionDesc{m_pCopyDst, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_COPY_DEST, STATE_TRANSITION_FLAG_UPDATE_STATE});
     }
 
@@ -170,6 +172,14 @@ float4 main() : SV_Target
         m_pContext->Draw(DrawAttribs{3, DRAW_FLAG_VERIFY_ALL});
     }
 
+    void DrawHalf(IPipelineState* pPSO, bool RightHalf)
+    {
+        Viewport VP{RTSize / 2, RTSize};
+        VP.TopLeftX = RightHalf ? static_cast<float>(RTSize / 2) : 0.f;
+        m_pContext->SetViewports(1, &VP, RTSize, RTSize);
+        Draw(pPSO);
+    }
+
     // Copies the render target, which must be in the transfer source layout, with a native command
     void NativeCopy(VkCommandBuffer vkCmdBuffer)
     {
@@ -247,6 +257,33 @@ float4 main() : SV_Target
 
         EXPECT_EQ(0u, NumMismatches[0]) << "in the left half";
         EXPECT_EQ(0u, NumMismatches[1]) << "in the right half";
+    }
+
+    // Resumes rendering after a native command that does not synchronize access to the render target
+    void TestDrawAfterUnrelatedCommand(bool Invalidate)
+    {
+        RefCntAutoPtr<IPipelineState> pPSO = CreatePSO();
+        ASSERT_NE(pPSO, nullptr);
+
+        SetRenderTarget();
+        m_pContext->ClearRenderTarget(GetRTV(), InitialColor, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        DrawHalf(pPSO, false);
+
+        VkClearColorValue ClearValue{};
+        std::memcpy(ClearValue.float32, ClearColor, sizeof(ClearColor));
+        const VkImageSubresourceRange Range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(m_pContext->GetVkCommandBuffer(), GetVkImage(m_pCopyDst), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &ClearValue, 1, &Range);
+        if (Invalidate)
+        {
+            m_pContext->InvalidateState();
+            SetRenderTarget();
+        }
+
+        // The left half is lost if the first clear is repeated
+        DrawHalf(pPSO, true);
+
+        CheckColors(m_pCopyDst, ClearColor, ClearColor);
+        CheckColors(m_pRenderTarget, DrawColor, DrawColor);
     }
 
     void TestOcclusionQuery(bool GetCommandBuffer)
@@ -356,16 +393,25 @@ TEST_F(NativeCommandsTestVk, DrawAfterCopy)
 
     SetRenderTarget();
     m_pContext->ClearRenderTarget(GetRTV(), ClearColor, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    DrawHalf(pPSO, false);
 
     NativeCopyWithBarriers(m_pContext->GetVkCommandBuffer());
 
-    Viewport VP{RTSize / 2, RTSize};
-    VP.TopLeftX = static_cast<float>(RTSize / 2);
-    m_pContext->SetViewports(1, &VP, RTSize, RTSize);
-    Draw(pPSO);
+    // The left half is lost if the clear is repeated
+    DrawHalf(pPSO, true);
 
-    CheckColors(m_pCopyDst, ClearColor, ClearColor);
-    CheckColors(m_pRenderTarget, ClearColor, DrawColor);
+    CheckColors(m_pCopyDst, DrawColor, ClearColor);
+    CheckColors(m_pRenderTarget, DrawColor, DrawColor);
+}
+
+TEST_F(NativeCommandsTestVk, DrawAfterUnrelatedCommand)
+{
+    TestDrawAfterUnrelatedCommand(false);
+}
+
+TEST_F(NativeCommandsTestVk, DrawAfterUnrelatedCommandAndInvalidation)
+{
+    TestDrawAfterUnrelatedCommand(true);
 }
 
 TEST_F(NativeCommandsTestVk, InsideRenderPass)
@@ -420,10 +466,7 @@ TEST_F(NativeCommandsTestVk, InsideRenderPass)
     const VkClearRect ClearRect{{{0, 0}, {RTSize, RTSize}}, 0, 1};
     vkCmdClearAttachments(m_pContext->GetVkCommandBuffer(), 1, &ClearAttachment, 1, &ClearRect);
 
-    Viewport VP{RTSize / 2, RTSize};
-    VP.TopLeftX = static_cast<float>(RTSize / 2);
-    m_pContext->SetViewports(1, &VP, RTSize, RTSize);
-    Draw(pPSO);
+    DrawHalf(pPSO, true);
 
     m_pContext->EndRenderPass();
 

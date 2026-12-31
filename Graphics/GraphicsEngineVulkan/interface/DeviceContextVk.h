@@ -84,7 +84,11 @@ DILIGENT_BEGIN_INTERFACE(IDeviceContextVk, IDeviceContext)
     /// commands, an application must begin rendering itself or call this method after
     /// IDeviceContext::BeginRenderPass(). The render scope is kept open in two cases:
     /// - between IDeviceContext::BeginRenderPass() and IDeviceContext::EndRenderPass()
-    /// - while a query that was started in the render scope is active
+    /// - while a query that was started in the render scope with IDeviceContext::BeginQuery() is
+    ///   active (duration queries do not keep the scope open)
+    ///
+    /// In these cases, IDeviceContext::InvalidateState() must not be called before the render pass
+    /// or the query has ended, so native commands must preserve or restore the states they change.
     ///
     /// Diligent Engine internally keeps track of all resource state changes (vertex and index
     /// buffers, pipeline states, render targets, etc.). If an application changes any of these
