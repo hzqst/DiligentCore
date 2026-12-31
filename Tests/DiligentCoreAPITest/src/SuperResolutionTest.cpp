@@ -25,8 +25,10 @@
  */
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "GPUTestingEnvironment.hpp"
 #include "GraphicsAccessories.hpp"
@@ -93,10 +95,10 @@ TEST(SuperResolutionTest, EnumerateVariants)
         EXPECT_NE(Variants[VariantIdx].Name[0], '\0') << "Variant " << VariantIdx << " has empty name";
         EXPECT_NE(Variants[VariantIdx].VariantId, IID_Unknown) << "Variant " << VariantIdx << " has unknown UID";
         const auto& Info             = Variants[VariantIdx];
-        const auto  ExpectedProvider = Info.VariantId == VariantId_DLSS ? SUPER_RESOLUTION_PROVIDER_DLSS :
-                                                                         Info.VariantId == VariantId_FSRSpatial ? SUPER_RESOLUTION_PROVIDER_FSR :
-                                                                                                                  Info.VariantId == VariantId_MetalFXSpatial || Info.VariantId == VariantId_MetalFXTemporal ? SUPER_RESOLUTION_PROVIDER_METALFX :
-                                                                                                                                                                                                              SUPER_RESOLUTION_PROVIDER_DIRECTSR;
+        const auto  ExpectedProvider = Info.VariantId == VariantId_DLSS                                ? SUPER_RESOLUTION_PROVIDER_DLSS :
+             Info.VariantId == VariantId_FSRSpatial || Info.VariantId == VariantId_FSRTemporal         ? SUPER_RESOLUTION_PROVIDER_FSR :
+             Info.VariantId == VariantId_MetalFXSpatial || Info.VariantId == VariantId_MetalFXTemporal ? SUPER_RESOLUTION_PROVIDER_METALFX :
+                                                                                                         SUPER_RESOLUTION_PROVIDER_DIRECTSR;
         EXPECT_EQ(ExpectedProvider, Info.Provider) << Info.Name;
     }
 
@@ -711,15 +713,20 @@ TEST(SuperResolutionTest, ExecuteTemporalUpscaler)
     std::vector<SuperResolutionInfo> Variants(NumVariants);
     pFactory->EnumerateVariants(NumVariants, Variants.data());
 
-    const auto* pTemporalInfo = FindVariantByType(Variants.data(), NumVariants, SUPER_RESOLUTION_TYPE_TEMPORAL);
-    if (pTemporalInfo == nullptr)
+    if (FindVariantByType(Variants.data(), NumVariants, SUPER_RESOLUTION_TYPE_TEMPORAL) == nullptr)
     {
         GTEST_SKIP() << "Temporal super resolution is not supported by this device";
     }
 
     GPUTestingEnvironment::ScopedReset EnvironmentAutoReset;
 
-    ExecuteTemporalUpscaler(pFactory, *pTemporalInfo, SUPER_RESOLUTION_OPTIMIZATION_TYPE_BALANCED);
+    for (const SuperResolutionInfo& Variant : Variants)
+    {
+        if (Variant.Type != SUPER_RESOLUTION_TYPE_TEMPORAL)
+            continue;
+        SCOPED_TRACE(Variant.Name);
+        ExecuteTemporalUpscaler(pFactory, Variant, SUPER_RESOLUTION_OPTIMIZATION_TYPE_BALANCED);
+    }
 }
 
 // The upscaler creates its backend feature with the native resolution type (e.g. DLAA) on the first execution.
@@ -758,6 +765,212 @@ TEST(SuperResolutionTest, ExecuteNativeResolutionUpscaler)
     GPUTestingEnvironment::ScopedReset EnvironmentAutoReset;
 
     ExecuteTemporalUpscaler(pFactory, *NativeIt, SUPER_RESOLUTION_OPTIMIZATION_TYPE_NATIVE);
+}
+
+struct FSRPatternAttribs
+{
+    float2 Velocity;
+    float  JitterSign = 1.f;
+    float  MotionSign = 1.f;
+    bool   ReverseZ   = false;
+};
+
+static float PatternValue(float X, float Y)
+{
+    // Slanted bars about two input pixels wide are aliased in every single input frame.
+    return std::sin(1.45f * X + 0.55f * Y) > 0.f ? 0.8f : 0.2f;
+}
+
+// Upscales an analytic pattern that moves by Velocity input pixels per frame, and returns
+// the mean absolute error of the last output with respect to the pattern at the output resolution.
+static void UpscaleFSRPattern(ISuperResolutionFactory* pFactory, const FSRPatternAttribs& TestAttribs, float& MeanError)
+{
+    constexpr Uint32 InputWidth   = 320;
+    constexpr Uint32 InputHeight  = 180;
+    constexpr Uint32 OutputWidth  = 640;
+    constexpr Uint32 OutputHeight = 360;
+    constexpr Uint32 NumFrames    = 48;
+    constexpr Uint32 Border       = 48;
+
+    auto* pEnv     = GPUTestingEnvironment::GetInstance();
+    auto* pDevice  = pEnv->GetDevice();
+    auto* pContext = pEnv->GetDeviceContext();
+
+    SuperResolutionDesc Desc;
+    Desc.Name             = "FSR pattern test";
+    Desc.VariantId        = VariantId_FSRTemporal;
+    Desc.InputWidth       = InputWidth;
+    Desc.InputHeight      = InputHeight;
+    Desc.OutputWidth      = OutputWidth;
+    Desc.OutputHeight     = OutputHeight;
+    Desc.OutputFormat     = TEX_FORMAT_RGBA32_FLOAT;
+    Desc.ColorFormat      = TEX_FORMAT_RGBA32_FLOAT;
+    Desc.DepthFormat      = TEX_FORMAT_R32_FLOAT;
+    Desc.MotionFormat     = TEX_FORMAT_RG32_FLOAT;
+    Desc.Flags            = SUPER_RESOLUTION_FLAG_AUTO_EXPOSURE;
+    Desc.OptimizationType = SUPER_RESOLUTION_OPTIMIZATION_TYPE_HIGH_PERFORMANCE;
+
+    RefCntAutoPtr<ISuperResolution> pUpscaler;
+    pFactory->CreateSuperResolution(Desc, &pUpscaler);
+    ASSERT_NE(pUpscaler, nullptr);
+
+    auto CreateTexture = [&](const char* Name, Uint32 Width, Uint32 Height, TEXTURE_FORMAT Format, BIND_FLAGS BindFlags) {
+        TextureDesc TexDesc;
+        TexDesc.Name      = Name;
+        TexDesc.Type      = RESOURCE_DIM_TEX_2D;
+        TexDesc.Width     = Width;
+        TexDesc.Height    = Height;
+        TexDesc.Format    = Format;
+        TexDesc.BindFlags = BindFlags;
+        if (BindFlags == BIND_NONE)
+        {
+            TexDesc.Usage          = USAGE_STAGING;
+            TexDesc.CPUAccessFlags = CPU_ACCESS_READ;
+        }
+        RefCntAutoPtr<ITexture> pTexture;
+        pDevice->CreateTexture(TexDesc, nullptr, &pTexture);
+        return pTexture;
+    };
+    auto pColor   = CreateTexture("FSR pattern color", InputWidth, InputHeight, Desc.ColorFormat, BIND_SHADER_RESOURCE);
+    auto pDepth   = CreateTexture("FSR pattern depth", InputWidth, InputHeight, Desc.DepthFormat, BIND_SHADER_RESOURCE);
+    auto pMotion  = CreateTexture("FSR pattern motion", InputWidth, InputHeight, Desc.MotionFormat, BIND_SHADER_RESOURCE);
+    auto pOutput  = CreateTexture("FSR pattern output", OutputWidth, OutputHeight, Desc.OutputFormat, BIND_SHADER_RESOURCE | BIND_UNORDERED_ACCESS);
+    auto pStaging = CreateTexture("FSR pattern staging", OutputWidth, OutputHeight, Desc.OutputFormat, BIND_NONE);
+    ASSERT_TRUE(pColor && pDepth && pMotion && pOutput && pStaging);
+
+    auto UpdateTexture = [&](ITexture* pTexture, const void* pData, size_t TexelSize) {
+        const Box         Region{0, InputWidth, 0, InputHeight};
+        TextureSubResData SubresData{pData, static_cast<Uint64>(InputWidth * TexelSize)};
+        pContext->UpdateTexture(pTexture, 0, 0, Region, SubresData, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    };
+
+    const std::vector<float> DepthData(size_t{InputWidth} * InputHeight, 0.5f);
+    UpdateTexture(pDepth, DepthData.data(), sizeof(float));
+
+    // Motion vectors point from the current to the previous position.
+    const std::vector<float2> MotionData(size_t{InputWidth} * InputHeight, TestAttribs.Velocity * -1.f);
+    UpdateTexture(pMotion, MotionData.data(), sizeof(float2));
+
+    std::vector<float4> ColorData(size_t{InputWidth} * InputHeight);
+    for (Uint32 Frame = 0; Frame < NumFrames; ++Frame)
+    {
+        const float2 Offset = TestAttribs.Velocity * static_cast<float>(Frame);
+
+        float2 Jitter;
+        pUpscaler->GetJitterOffset(Frame, Jitter.x, Jitter.y);
+
+        // The jittered projection moves the image by the jitter, so a pixel samples the scene at its center minus the jitter.
+        for (Uint32 y = 0; y < InputHeight; ++y)
+        {
+            for (Uint32 x = 0; x < InputWidth; ++x)
+            {
+                const float Value                     = PatternValue(x + 0.5f - Jitter.x - Offset.x, y + 0.5f - Jitter.y - Offset.y);
+                ColorData[size_t{y} * InputWidth + x] = float4{Value, Value, Value, 1.f};
+            }
+        }
+        UpdateTexture(pColor, ColorData.data(), sizeof(float4));
+
+        ExecuteSuperResolutionAttribs Attribs;
+        Attribs.pContext           = pContext;
+        Attribs.pColorTextureSRV   = pColor->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+        Attribs.pDepthTextureSRV   = pDepth->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+        Attribs.pMotionVectorsSRV  = pMotion->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+        Attribs.pOutputTextureView = pOutput->GetDefaultView(TEXTURE_VIEW_UNORDERED_ACCESS);
+        Attribs.JitterX            = Jitter.x * TestAttribs.JitterSign;
+        Attribs.JitterY            = Jitter.y * TestAttribs.JitterSign;
+        Attribs.MotionVectorScaleX = TestAttribs.MotionSign;
+        Attribs.MotionVectorScaleY = TestAttribs.MotionSign;
+        Attribs.CameraNear         = TestAttribs.ReverseZ ? 1000.f : 0.1f;
+        Attribs.CameraFar          = TestAttribs.ReverseZ ? 0.1f : 1000.f;
+        Attribs.CameraFovAngleVert = 1.0472f;
+        Attribs.TimeDeltaInSeconds = 0.016f;
+        Attribs.ResetHistory       = Frame == 0;
+        ASSERT_TRUE(pUpscaler->Execute(Attribs));
+        // The FFX runtime supports a limited number of frames in flight.
+        pContext->WaitForIdle();
+        pContext->FinishFrame();
+    }
+
+    CopyTextureAttribs CopyAttribs{pOutput, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, pStaging, RESOURCE_STATE_TRANSITION_MODE_TRANSITION};
+    pContext->CopyTexture(CopyAttribs);
+    pContext->WaitForIdle();
+
+    MappedTextureSubresource MappedData;
+    pContext->MapTextureSubresource(pStaging, 0, 0, MAP_READ, MAP_FLAG_DO_NOT_WAIT, nullptr, MappedData);
+    ASSERT_NE(MappedData.pData, nullptr);
+
+    constexpr float ScaleX     = static_cast<float>(InputWidth) / OutputWidth;
+    constexpr float ScaleY     = static_cast<float>(InputHeight) / OutputHeight;
+    const float2    LastOffset = TestAttribs.Velocity * static_cast<float>(NumFrames - 1);
+
+    double ErrorSum   = 0;
+    Uint32 NumSamples = 0;
+    // Skip the border: the moving pattern enters the screen there and has no history.
+    for (Uint32 y = Border; y < OutputHeight - Border; ++y)
+    {
+        const auto* pRow = reinterpret_cast<const float4*>(static_cast<const Uint8*>(MappedData.pData) + y * MappedData.Stride);
+        for (Uint32 x = Border; x < OutputWidth - Border; ++x)
+        {
+            const float Expected = PatternValue((x + 0.5f) * ScaleX - LastOffset.x, (y + 0.5f) * ScaleY - LastOffset.y);
+            ErrorSum += std::abs(Expected - pRow[x].x);
+            ++NumSamples;
+        }
+    }
+    pContext->UnmapTextureSubresource(pStaging, 0, 0);
+    MeanError = static_cast<float>(ErrorSum / NumSamples);
+}
+
+// Checks the jitter and motion vector conventions of the FSR backend: the output must be closer to
+// the reference with the documented conventions than with any of them inverted.
+TEST(SuperResolutionTest, FSRTemporalConventions)
+{
+    auto pFactory = GetFactory();
+    ASSERT_NE(pFactory, nullptr);
+
+    Uint32 NumVariants = 0;
+    pFactory->EnumerateVariants(NumVariants, nullptr);
+    std::vector<SuperResolutionInfo> Variants(NumVariants);
+    pFactory->EnumerateVariants(NumVariants, Variants.data());
+    if (std::none_of(Variants.begin(), Variants.end(), [](const SuperResolutionInfo& Variant) { return Variant.VariantId == VariantId_FSRTemporal; }))
+    {
+        GTEST_SKIP() << "FSR temporal upscaling is not supported by this device";
+    }
+
+    GPUTestingEnvironment::ScopedReset EnvironmentAutoReset;
+
+    auto GetError = [&](const FSRPatternAttribs& Attribs) {
+        float Error = -1.f;
+        UpscaleFSRPattern(pFactory, Attribs, Error);
+        return Error;
+    };
+
+    const float2 Velocity{0.75f, 0.375f};
+
+    FSRPatternAttribs Static;
+    FSRPatternAttribs StaticReverseZ = Static;
+    StaticReverseZ.ReverseZ          = true;
+    FSRPatternAttribs WrongJitter    = Static;
+    WrongJitter.JitterSign           = -1.f;
+    FSRPatternAttribs Moving         = Static;
+    Moving.Velocity                  = Velocity;
+    FSRPatternAttribs WrongMotion    = Moving;
+    WrongMotion.MotionSign           = -1.f;
+
+    const float StaticError         = GetError(Static);
+    const float StaticReverseZError = GetError(StaticReverseZ);
+    const float WrongJitterError    = GetError(WrongJitter);
+    const float MovingError         = GetError(Moving);
+    const float WrongMotionError    = GetError(WrongMotion);
+    ASSERT_FALSE(HasFatalFailure());
+
+    LOG_INFO_MESSAGE("FSR pattern errors: static ", StaticError, ", reverse Z ", StaticReverseZError, ", inverted jitter ", WrongJitterError,
+                     ", moving ", MovingError, ", inverted motion ", WrongMotionError);
+
+    EXPECT_GE(StaticError, 0.f);
+    EXPECT_GE(MovingError, 0.f);
+    EXPECT_LT(StaticError, WrongJitterError);
+    EXPECT_LT(StaticReverseZError, WrongJitterError);
+    EXPECT_LT(MovingError, WrongMotionError);
 }
 
 TEST(SuperResolutionTest, CreateRejectsInvalidOptimizationType)

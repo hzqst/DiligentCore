@@ -59,6 +59,17 @@ namespace Diligent
 namespace
 {
 
+// Checks if the pNext chain contains a structure of the given type.
+bool HasStructure(const void* pChain, VkStructureType Type)
+{
+    for (const auto* pStruct = static_cast<const VkBaseInStructure*>(pChain); pStruct != nullptr; pStruct = pStruct->pNext)
+    {
+        if (pStruct->sType == Type)
+            return true;
+    }
+    return false;
+}
+
 /// Engine factory for Vk implementation
 class EngineFactoryVkImpl final : public EngineFactoryBase<IEngineFactoryVk>
 {
@@ -1321,6 +1332,36 @@ void EngineFactoryVkImpl::CreateDeviceAndContextsVk(const EngineVkCreateInfo& En
 
                 *NextExt = &EnabledExtFeats.HostImageCopy;
                 NextExt  = &EnabledExtFeats.HostImageCopy.pNext;
+            }
+
+            // AMD FSR 4 upscaler (see the SuperResolution module) checks the features of the physical device and
+            // can't tell which ones are enabled, so enable everything it may use. It only runs on AMD GPUs.
+            if (VendorIdToAdapterVendor(PhysicalDevice->GetProperties().vendorID) == ADAPTER_VENDOR_AMD)
+            {
+                // A structure must not be in the chain more than once, or together with the
+                // structure of the Vulkan version that the feature was promoted to.
+                auto EnableFeature = [&](const char* ExtensionName, VkBool32 IsSupported, const auto& SupportedFeature, auto& EnabledFeature, VkStructureType PromotedType) {
+                    if (IsSupported == VK_FALSE ||
+                        HasStructure(EngineCI.pDeviceExtensionFeatures, SupportedFeature.sType) ||
+                        HasStructure(EngineCI.pDeviceExtensionFeatures, PromotedType))
+                        return;
+
+                    DeviceExtensions.push_back(ExtensionName);
+                    EnabledFeature = SupportedFeature;
+
+                    *NextExt = &EnabledFeature;
+                    NextExt  = &EnabledFeature.pNext;
+                };
+                EnableFeature(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME, DeviceExtFeatures.SubgroupSizeControl.subgroupSizeControl,
+                              DeviceExtFeatures.SubgroupSizeControl, EnabledExtFeats.SubgroupSizeControl, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
+                EnableFeature(VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME, DeviceExtFeatures.ShaderIntegerDotProduct.shaderIntegerDotProduct,
+                              DeviceExtFeatures.ShaderIntegerDotProduct, EnabledExtFeats.ShaderIntegerDotProduct, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
+                EnableFeature(VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME, DeviceExtFeatures.VulkanMemoryModel.vulkanMemoryModel,
+                              DeviceExtFeatures.VulkanMemoryModel, EnabledExtFeats.VulkanMemoryModel, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES);
+                EnableFeature(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, DeviceExtFeatures.CooperativeMatrix.cooperativeMatrix,
+                              DeviceExtFeatures.CooperativeMatrix, EnabledExtFeats.CooperativeMatrix, DeviceExtFeatures.CooperativeMatrix.sType);
+                EnableFeature(VK_EXT_SHADER_FLOAT8_EXTENSION_NAME, DeviceExtFeatures.ShaderFloat8.shaderFloat8,
+                              DeviceExtFeatures.ShaderFloat8, EnabledExtFeats.ShaderFloat8, DeviceExtFeatures.ShaderFloat8.sType);
             }
 
             // Append user-defined features

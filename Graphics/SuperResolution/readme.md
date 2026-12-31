@@ -11,6 +11,7 @@ at factory creation time based on the render device type.
 |----------------------|----------|---------------------|------------------------------------------------------------------|
 | NVIDIA DLSS          | Temporal | D3D11, D3D12, Vulkan| Deep-learning based temporal upscaler via NVIDIA NGX SDK         |
 | Microsoft DirectSR   | Temporal | D3D12               | Windows built-in temporal upscaler via DirectSR API              |
+| AMD FSR (FFX)        | Temporal | D3D12, Vulkan       | FSR 4 or FSR 3.1 via the AMD FSR SDK, Windows x64 (see [AMD FSR](#amd-fsr)) |
 | AMD FSR              | Spatial  | All                 | Shader-based spatial upscaler (Edge Adaptive Upsampling + Contrast Adaptive Sharpening) |
 | Apple MetalFX Spatial| Spatial  | Metal               | Hardware-accelerated spatial upscaler via MetalFX framework      |
 | Apple MetalFX Temporal| Temporal| Metal               | Hardware-accelerated temporal upscaler via MetalFX framework     |
@@ -130,9 +131,48 @@ when creating the upscaler: backends that select a quality mode when they create
 `SUPER_RESOLUTION_OPTIMIZATION_TYPE_NATIVE` is temporal anti-aliasing at the output resolution (NVIDIA DLAA):
 the input, minimum and maximum resolutions all equal the output resolution. It is appended after the other
 types, so it does not follow their decreasing-resolution order. Only variants that report
-`SUPER_RESOLUTION_TEMPORAL_CAP_FLAG_NATIVE_RESOLUTION` accept it (currently DLSS); DirectSR and FSR return
-`UNSUPPORTED`. Do not confuse it with `SUPER_RESOLUTION_TEMPORAL_CAP_FLAG_NATIVE`, which only means that the
+`SUPER_RESOLUTION_TEMPORAL_CAP_FLAG_NATIVE_RESOLUTION` accept it (currently DLSS and temporal FSR); DirectSR and
+spatial FSR return `UNSUPPORTED`. Do not confuse it with `SUPER_RESOLUTION_TEMPORAL_CAP_FLAG_NATIVE`, which only means that the
 variant is a native backend rather than a software fallback.
+
+## AMD FSR
+
+There are two independent FSR variants, both with `SUPER_RESOLUTION_PROVIDER_FSR`. Tell them apart by
+`SuperResolutionInfo::Type`:
+
+- **Spatial**: the shader-based FSR 1, available on every device.
+- **Temporal**: the upscaler of the [AMD FSR SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), obtained
+  from the pinned [hzqst/ffx-sdk](https://github.com/hzqst/ffx-sdk) commit. Set `DILIGENT_NO_FFX` to build without it.
+
+The SDK selects the newest FSR version that the device supports, including newer versions provided by the AMD driver.
+FSR 4 requires a supported AMD GPU, other devices get FSR 3.1. The variant name reports the version, e.g.
+`FFX: FSR 4.1.2` or `FFX: FSR 3.1.6`, so a temporal FSR variant does not imply FSR 4.
+
+The temporal variant maps the optimization types to the FSR quality modes:
+
+| Optimization Type  | FSR Quality Mode         |
+|--------------------|--------------------------|
+| `MAX_QUALITY`      | `UNSUPPORTED`            |
+| `HIGH_QUALITY`     | Quality (1.5x)           |
+| `BALANCED`         | Balanced (1.7x)          |
+| `HIGH_PERFORMANCE` | Performance (2.0x)       |
+| `MAX_PERFORMANCE`  | Ultra Performance (3.0x) |
+| `NATIVE`           | NativeAA (1.0x)          |
+
+The color input must be linear HDR. `ExecuteSuperResolutionAttribs::ExposureScale` and the ignore history mask are not
+supported by FSR and are ignored. Whether the reactive mask is supported depends on the FSR version; check the
+capability flags.
+
+The runtime consists of `amd_fidelityfx_loader_*.dll` and `amd_fidelityfx_upscaler_*.dll`, where `*` is `dx12` or `vk`.
+Call `copy_ffx_upscaler_dlls(target ${DILIGENT_FFX_BACKENDS})` to deploy them next to the executable. Without them, the
+temporal variant is not enumerated.
+
+The runtime reuses its descriptors and constant buffers after a fixed number of executions and does not wait for the GPU,
+so limit the number of frames in flight, as a swap chain does. The SDK is built for up to 4 queued frames.
+
+On Vulkan, FSR 4 requires the `ShaderFloat16` device feature, which must be enabled when creating the engine. On AMD GPUs,
+the engine enables the other extensions that FSR 4 uses, if they are supported. The Vulkan validation layers report
+`VUID-vkCmdDispatch-OpImageWrite-08795` for the shaders of FSR 4.1.2.
 
 ## Usage
 
@@ -345,4 +385,5 @@ G-Buffer → Lighting → TAA → Bloom → Tone Mapping → Super Resolution �
 - [NVIDIA DLSS Programming Guide](https://github.com/NVIDIA/DLSS/blob/main/doc/DLSS_Programming_Guide_Release.pdf)
 - [Microsoft DirectSR Specification](https://github.com/microsoft/DirectX-Specs/blob/master/DirectSR/DirectSR.md)
 - [AMD FidelityFX Super Resolution](https://github.com/GPUOpen-Effects/FidelityFX-FSR/blob/master/docs/FidelityFX-FSR-Overview-Integration.pdf)
+- [AMD FSR Upscaling 4](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/main/Kits/FidelityFX/docs/techniques/super-resolution-ml.md)
 - [Apple MetalFX Documentation](https://developer.apple.com/documentation/metalfx)

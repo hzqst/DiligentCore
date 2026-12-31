@@ -397,6 +397,8 @@ GPUTestingEnvironment::GPUTestingEnvironment(const CreateInfo& EnvCI, const Swap
                 "VUID-VkImageCreateInfo-imageCreateMaxMipLevels-02251",
                 "UNASSIGNED-CoreValidation-Shader-OutputNotConsumed",
                 "WARNING-Shader-OutputNotConsumed",
+                // The shaders of AMD FSR 4.1.2 write three components to RGBA16F images.
+                "VUID-vkCmdDispatch-OpImageWrite-08795",
             };
 
             EngineVkCreateInfo EngineCI;
