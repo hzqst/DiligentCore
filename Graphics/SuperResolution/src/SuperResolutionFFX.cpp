@@ -26,8 +26,10 @@
 
 #include "SuperResolutionFFX.hpp"
 #include "SuperResolutionVariants.hpp"
+#include "BasicMath.hpp"
 #include "DebugUtilities.hpp"
 #include "EngineMemory.h"
+#include "StringTools.hpp"
 
 #include <algorithm>
 #include <cfloat>
@@ -83,9 +85,7 @@ HMODULE LoadFFXLoader(const char* LoaderDLLName)
 #ifdef DILIGENT_DEBUG
 void FFXMessageCallback(uint32_t Type, const wchar_t* Message)
 {
-    std::string Text;
-    for (; Message != nullptr && *Message != L'\0'; ++Message)
-        Text.push_back(*Message < 0x80 ? static_cast<char>(*Message) : '?');
+    const std::string Text = Message != nullptr ? NarrowString(Message) : "";
 
     if (Type == FFX_API_MESSAGE_TYPE_ERROR)
         LOG_ERROR_MESSAGE("FFX: ", Text);
@@ -150,6 +150,12 @@ uint32_t ComputeFFXContextFlags(SUPER_RESOLUTION_FLAGS Flags, const ExecuteSuper
     return FFXFlags;
 }
 
+// FFX creates its own views of the first mip level and array slice of a texture.
+bool IsFirstSubresourceView(const ITextureView* pView)
+{
+    return pView == nullptr || (pView->GetDesc().MostDetailedMip == 0 && pView->GetDesc().FirstArraySlice == 0);
+}
+
 class SuperResolutionFFX final : public SuperResolutionBase
 {
 public:
@@ -178,6 +184,21 @@ public:
         DEV_CHECK_SUPER_RESOLUTION(m_Desc.Name, Attribs.PreExposure > 0, "PreExposure must be greater than zero");
         DEV_CHECK_SUPER_RESOLUTION(m_Desc.Name, Attribs.TimeDeltaInSeconds >= 0, "TimeDeltaInSeconds must be non-negative");
 
+        if (Attribs.pContext->GetDesc().IsDeferred)
+        {
+            LOG_ERROR_MESSAGE("FSR upscaling requires an immediate context, as it flushes the context");
+            return False;
+        }
+        for (const ITextureView* pView : {Attribs.pColorTextureSRV, Attribs.pDepthTextureSRV, Attribs.pMotionVectorsSRV,
+                                          Attribs.pExposureTextureSRV, Attribs.pReactiveMaskTextureSRV, Attribs.pOutputTextureView})
+        {
+            if (!IsFirstSubresourceView(pView))
+            {
+                LOG_ERROR_MESSAGE("FSR upscaling only supports views of the first mip level and array slice");
+                return False;
+            }
+        }
+
         std::lock_guard<std::mutex> Lock{FFXBackend::GetMutex()};
         if (!AcquireContext(Attribs))
             return False;
@@ -202,7 +223,7 @@ public:
         Dispatch.renderSize              = {m_Desc.InputWidth, m_Desc.InputHeight};
         Dispatch.upscaleSize             = {m_Desc.OutputWidth, m_Desc.OutputHeight};
         Dispatch.enableSharpening        = (m_Desc.Flags & SUPER_RESOLUTION_FLAG_ENABLE_SHARPENING) != 0;
-        Dispatch.sharpness               = std::min(std::max(Attribs.Sharpness, 0.f), 1.f);
+        Dispatch.sharpness               = clamp(Attribs.Sharpness, 0.f, 1.f);
         Dispatch.frameTimeDelta          = Attribs.TimeDeltaInSeconds * MillisecondsPerSecond;
         Dispatch.preExposure             = Attribs.PreExposure;
         Dispatch.reset                   = Attribs.ResetHistory != False;
@@ -218,6 +239,7 @@ public:
 
         // FFX changes the state of the native command list (descriptor heaps, pipelines, etc.) that
         // the device context caches. Flushing the context makes it start with a clean state.
+        // It also means that no context holds unsubmitted FFX commands when the FFX context is released.
         Attribs.pContext->Flush();
 
         return Result == FFX_API_RETURN_OK ? True : False;
@@ -228,31 +250,28 @@ private:
     // execution, and is recreated if the configuration changes.
     bool AcquireContext(const ExecuteSuperResolutionAttribs& Attribs)
     {
-        if (std::none_of(m_Contexts.begin(), m_Contexts.end(), [&](const RefCntAutoPtr<IDeviceContext>& Context) { return Context == Attribs.pContext; }))
-            m_Contexts.emplace_back(Attribs.pContext);
-
         const uint32_t Flags = ComputeFFXContextFlags(m_Desc.Flags, Attribs);
         if (m_FFXContext != nullptr && m_FFXContextFlags == Flags)
             return true;
 
         ReleaseContext();
 
-        ffxCreateContextDescUpscaleVersion VersionDesc{};
-        VersionDesc.header  = {FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION, m_pBackend->GetBackendDesc()};
-        VersionDesc.version = FFX_UPSCALER_VERSION;
+        m_VersionDesc         = {};
+        m_VersionDesc.header  = {FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION, m_pBackend->GetBackendDesc()};
+        m_VersionDesc.version = FFX_UPSCALER_VERSION;
 
         // Do not override the version: that would disable newer versions provided by the driver.
-        ffxCreateContextDescUpscale UpscaleDesc{};
-        UpscaleDesc.header         = {FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, &VersionDesc.header};
-        UpscaleDesc.flags          = Flags;
-        UpscaleDesc.maxRenderSize  = {m_Desc.InputWidth, m_Desc.InputHeight};
-        UpscaleDesc.maxUpscaleSize = {m_Desc.OutputWidth, m_Desc.OutputHeight};
+        m_UpscaleDesc                = {};
+        m_UpscaleDesc.header         = {FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, &m_VersionDesc.header};
+        m_UpscaleDesc.flags          = Flags;
+        m_UpscaleDesc.maxRenderSize  = {m_Desc.InputWidth, m_Desc.InputHeight};
+        m_UpscaleDesc.maxUpscaleSize = {m_Desc.OutputWidth, m_Desc.OutputHeight};
 #ifdef DILIGENT_DEBUG
-        UpscaleDesc.fpMessage = FFXMessageCallback;
+        m_UpscaleDesc.fpMessage = FFXMessageCallback;
 #endif
 
         const FFXFunctions&   FFX    = m_pBackend->GetFunctions();
-        const ffxReturnCode_t Result = FFX.CreateContext(&m_FFXContext, &UpscaleDesc.header, nullptr);
+        const ffxReturnCode_t Result = FFX.CreateContext(&m_FFXContext, &m_UpscaleDesc.header, nullptr);
         if (Result != FFX_API_RETURN_OK)
         {
             LOG_ERROR_MESSAGE("Failed to create FSR upscaling context. FFX result: ", Result);
@@ -274,8 +293,6 @@ private:
         if (m_FFXContext == nullptr)
             return;
 
-        for (auto& Context : m_Contexts)
-            Context->Flush();
         m_pDevice->IdleGPU();
         m_pBackend->GetFunctions().DestroyContext(&m_FFXContext, nullptr);
         m_FFXContext = nullptr;
@@ -285,9 +302,12 @@ private:
     RefCntAutoPtr<IRenderDevice>      m_pDevice;
     const std::shared_ptr<FFXBackend> m_pBackend;
 
-    ffxContext                                 m_FFXContext      = nullptr;
-    uint32_t                                   m_FFXContextFlags = 0;
-    std::vector<RefCntAutoPtr<IDeviceContext>> m_Contexts;
+    // FFX requires the creation descriptors to stay alive until the context is destroyed.
+    ffxCreateContextDescUpscaleVersion m_VersionDesc{};
+    ffxCreateContextDescUpscale        m_UpscaleDesc{};
+
+    ffxContext m_FFXContext      = nullptr;
+    uint32_t   m_FFXContextFlags = 0;
 };
 
 } // namespace

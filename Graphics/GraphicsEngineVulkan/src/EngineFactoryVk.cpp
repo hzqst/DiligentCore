@@ -1336,10 +1336,13 @@ void EngineFactoryVkImpl::CreateDeviceAndContextsVk(const EngineVkCreateInfo& En
 
             // AMD FSR 4 upscaler (see the SuperResolution module) checks the features of the physical device and
             // can't tell which ones are enabled, so enable everything it may use. It only runs on AMD GPUs.
-            if (VendorIdToAdapterVendor(PhysicalDevice->GetProperties().vendorID) == ADAPTER_VENDOR_AMD)
+            // The extensions require Vulkan 1.1.
+            if (VendorIdToAdapterVendor(PhysicalDevice->GetProperties().vendorID) == ADAPTER_VENDOR_AMD &&
+                PhysicalDevice->GetVkVersion() >= VK_API_VERSION_1_1)
             {
                 // A structure must not be in the chain more than once, or together with the
-                // structure of the Vulkan version that the feature was promoted to.
+                // structure of the Vulkan version that the feature was promoted to. Features that were
+                // not promoted pass their own structure type.
                 auto EnableFeature = [&](const char* ExtensionName, VkBool32 IsSupported, const auto& SupportedFeature, auto& EnabledFeature, VkStructureType PromotedType) {
                     if (IsSupported == VK_FALSE ||
                         HasStructure(EngineCI.pDeviceExtensionFeatures, SupportedFeature.sType) ||

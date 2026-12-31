@@ -14,6 +14,8 @@ INTERFACE
     Diligent-PublicBuildSettings
 )
 
+# SuperResolution enables FFX. Reset it here, as that directory may be skipped.
+set(DILIGENT_FFX_SUPPORTED FALSE CACHE INTERNAL "AMD FSR SDK (FidelityFX API) is not supported")
 set(DILIGENT_DLSS_SUPPORTED FALSE CACHE INTERNAL "NGX DLSS support")
 set(RAY_RECONSTRUCTION_SUPPORTED FALSE CACHE INTERNAL "Ray reconstruction support")
 if(PLATFORM_WIN32 AND NOT MINGW_BUILD AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT DILIGENT_NO_DLSS)

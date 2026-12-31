@@ -159,9 +159,11 @@ The temporal variant maps the optimization types to the FSR quality modes:
 | `MAX_PERFORMANCE`  | Ultra Performance (3.0x) |
 | `NATIVE`           | NativeAA (1.0x)          |
 
-The color input must be linear HDR. `ExecuteSuperResolutionAttribs::ExposureScale` and the ignore history mask are not
-supported by FSR and are ignored. Whether the reactive mask is supported depends on the FSR version; check the
-capability flags.
+The color input must be linear HDR. The temporal variant ignores `ExecuteSuperResolutionAttribs::ExposureScale` and the
+ignore history mask. Whether it supports the reactive mask depends on the FSR version; check the capability flags.
+
+`Execute()` flushes the context, so the context must be immediate and must not have open debug groups. The texture views
+must select the first mip level and array slice.
 
 The runtime consists of `amd_fidelityfx_loader_*.dll` and `amd_fidelityfx_upscaler_*.dll`, where `*` is `dx12` or `vk`.
 Call `copy_ffx_upscaler_dlls(target ${DILIGENT_FFX_BACKENDS})` to deploy them next to the executable. Without them, the
@@ -170,9 +172,12 @@ temporal variant is not enumerated.
 The runtime reuses its descriptors and constant buffers after a fixed number of executions and does not wait for the GPU,
 so limit the number of frames in flight, as a swap chain does. The SDK is built for up to 4 queued frames.
 
-On Vulkan, FSR 4 requires the `ShaderFloat16` device feature, which must be enabled when creating the engine. On AMD GPUs,
-the engine enables the other extensions that FSR 4 uses, if they are supported. The Vulkan validation layers report
-`VUID-vkCmdDispatch-OpImageWrite-08795` for the shaders of FSR 4.1.2.
+On Vulkan, the temporal variant is only enumerated if the `ShaderFloat16` device feature is enabled when creating the
+engine, unless the device does not support it. On AMD GPUs, the engine enables the other extensions that FSR 4 uses, if
+they are supported. An application that passes `VkPhysicalDeviceVulkan12Features` or `VkPhysicalDeviceVulkan13Features`
+in `EngineVkCreateInfo::pDeviceExtensionFeatures` must enable `vulkanMemoryModel`, `subgroupSizeControl` and
+`shaderIntegerDotProduct` there itself. The Vulkan validation layers report `VUID-vkCmdDispatch-OpImageWrite-08795` for
+the shaders of FSR 4.1.2.
 
 ## Usage
 

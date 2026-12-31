@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -568,10 +569,20 @@ TEST(SuperResolutionTest, CreateTemporalUpscaler)
     EXPECT_TRUE(JitterX != PrevJitterX || JitterY != PrevJitterY);
 }
 
+// The Vulkan shaders of AMD FSR 4.1.2 write three components to RGBA16F images, which the validation layers report.
+static std::unique_ptr<TestingEnvironment::IgnoredErrorScope> IgnoreFSRShaderErrors(const INTERFACE_ID& VariantId)
+{
+    if (VariantId != VariantId_FSRTemporal || !GPUTestingEnvironment::GetInstance()->GetDevice()->GetDeviceInfo().IsVulkanDevice())
+        return nullptr;
+    return std::make_unique<TestingEnvironment::IgnoredErrorScope>(std::vector<std::string>{"VUID-vkCmdDispatch-OpImageWrite-08795"});
+}
+
 // Queries the source settings of the optimization type for the temporal variant, creates an upscaler
 // with them and executes two frames, the first one with history reset.
 static void ExecuteTemporalUpscaler(ISuperResolutionFactory* pFactory, const SuperResolutionInfo& TemporalInfo, SUPER_RESOLUTION_OPTIMIZATION_TYPE OptimizationType)
 {
+    const auto IgnoredErrors = IgnoreFSRShaderErrors(TemporalInfo.VariantId);
+
     auto* pEnv    = GPUTestingEnvironment::GetInstance();
     auto* pDevice = pEnv->GetDevice();
 
@@ -773,6 +784,8 @@ struct FSRPatternAttribs
     float  JitterSign = 1.f;
     float  MotionSign = 1.f;
     bool   ReverseZ   = false;
+    // Use a depth-stencil texture rather than a color one.
+    bool DepthBuffer = false;
 };
 
 static float PatternValue(float X, float Y)
@@ -791,6 +804,9 @@ static void UpscaleFSRPattern(ISuperResolutionFactory* pFactory, const FSRPatter
     constexpr Uint32 OutputHeight = 360;
     constexpr Uint32 NumFrames    = 48;
     constexpr Uint32 Border       = 48;
+    constexpr float  Depth        = 0.5f;
+
+    const auto IgnoredErrors = IgnoreFSRShaderErrors(VariantId_FSRTemporal);
 
     auto* pEnv     = GPUTestingEnvironment::GetInstance();
     auto* pDevice  = pEnv->GetDevice();
@@ -832,7 +848,9 @@ static void UpscaleFSRPattern(ISuperResolutionFactory* pFactory, const FSRPatter
         return pTexture;
     };
     auto pColor   = CreateTexture("FSR pattern color", InputWidth, InputHeight, Desc.ColorFormat, BIND_SHADER_RESOURCE);
-    auto pDepth   = CreateTexture("FSR pattern depth", InputWidth, InputHeight, Desc.DepthFormat, BIND_SHADER_RESOURCE);
+    auto pDepth   = TestAttribs.DepthBuffer ?
+          CreateTexture("FSR pattern depth buffer", InputWidth, InputHeight, TEX_FORMAT_D32_FLOAT, BIND_SHADER_RESOURCE | BIND_DEPTH_STENCIL) :
+          CreateTexture("FSR pattern depth", InputWidth, InputHeight, Desc.DepthFormat, BIND_SHADER_RESOURCE);
     auto pMotion  = CreateTexture("FSR pattern motion", InputWidth, InputHeight, Desc.MotionFormat, BIND_SHADER_RESOURCE);
     auto pOutput  = CreateTexture("FSR pattern output", OutputWidth, OutputHeight, Desc.OutputFormat, BIND_SHADER_RESOURCE | BIND_UNORDERED_ACCESS);
     auto pStaging = CreateTexture("FSR pattern staging", OutputWidth, OutputHeight, Desc.OutputFormat, BIND_NONE);
@@ -844,8 +862,18 @@ static void UpscaleFSRPattern(ISuperResolutionFactory* pFactory, const FSRPatter
         pContext->UpdateTexture(pTexture, 0, 0, Region, SubresData, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     };
 
-    const std::vector<float> DepthData(size_t{InputWidth} * InputHeight, 0.5f);
-    UpdateTexture(pDepth, DepthData.data(), sizeof(float));
+    if (TestAttribs.DepthBuffer)
+    {
+        ITextureView* pDSV = pDepth->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL);
+        pContext->SetRenderTargets(0, nullptr, pDSV, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        pContext->ClearDepthStencil(pDSV, CLEAR_DEPTH_FLAG, Depth, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        pContext->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+    }
+    else
+    {
+        const std::vector<float> DepthData(size_t{InputWidth} * InputHeight, Depth);
+        UpdateTexture(pDepth, DepthData.data(), sizeof(float));
+    }
 
     // Motion vectors point from the current to the previous position.
     const std::vector<float2> MotionData(size_t{InputWidth} * InputHeight, TestAttribs.Velocity * -1.f);
@@ -922,6 +950,7 @@ static void UpscaleFSRPattern(ISuperResolutionFactory* pFactory, const FSRPatter
 
 // Checks the jitter and motion vector conventions of the FSR backend: the output must be closer to
 // the reference with the documented conventions than with any of them inverted.
+// The depth is constant, so the reverse Z case only checks that such a context works, not how depth is interpreted.
 TEST(SuperResolutionTest, FSRTemporalConventions)
 {
     auto pFactory = GetFactory();
@@ -947,29 +976,33 @@ TEST(SuperResolutionTest, FSRTemporalConventions)
     const float2 Velocity{0.75f, 0.375f};
 
     FSRPatternAttribs Static;
-    FSRPatternAttribs StaticReverseZ = Static;
-    StaticReverseZ.ReverseZ          = true;
-    FSRPatternAttribs WrongJitter    = Static;
-    WrongJitter.JitterSign           = -1.f;
-    FSRPatternAttribs Moving         = Static;
-    Moving.Velocity                  = Velocity;
-    FSRPatternAttribs WrongMotion    = Moving;
-    WrongMotion.MotionSign           = -1.f;
+    FSRPatternAttribs StaticReverseZ    = Static;
+    StaticReverseZ.ReverseZ             = true;
+    FSRPatternAttribs StaticDepthBuffer = Static;
+    StaticDepthBuffer.DepthBuffer       = true;
+    FSRPatternAttribs WrongJitter       = Static;
+    WrongJitter.JitterSign              = -1.f;
+    FSRPatternAttribs Moving            = Static;
+    Moving.Velocity                     = Velocity;
+    FSRPatternAttribs WrongMotion       = Moving;
+    WrongMotion.MotionSign              = -1.f;
 
-    const float StaticError         = GetError(Static);
-    const float StaticReverseZError = GetError(StaticReverseZ);
-    const float WrongJitterError    = GetError(WrongJitter);
-    const float MovingError         = GetError(Moving);
-    const float WrongMotionError    = GetError(WrongMotion);
+    const float StaticError            = GetError(Static);
+    const float StaticReverseZError    = GetError(StaticReverseZ);
+    const float StaticDepthBufferError = GetError(StaticDepthBuffer);
+    const float WrongJitterError       = GetError(WrongJitter);
+    const float MovingError            = GetError(Moving);
+    const float WrongMotionError       = GetError(WrongMotion);
     ASSERT_FALSE(HasFatalFailure());
 
-    LOG_INFO_MESSAGE("FSR pattern errors: static ", StaticError, ", reverse Z ", StaticReverseZError, ", inverted jitter ", WrongJitterError,
+    LOG_INFO_MESSAGE("FSR pattern errors: static ", StaticError, ", reverse Z ", StaticReverseZError, ", depth buffer ", StaticDepthBufferError, ", inverted jitter ", WrongJitterError,
                      ", moving ", MovingError, ", inverted motion ", WrongMotionError);
 
     EXPECT_GE(StaticError, 0.f);
     EXPECT_GE(MovingError, 0.f);
     EXPECT_LT(StaticError, WrongJitterError);
     EXPECT_LT(StaticReverseZError, WrongJitterError);
+    EXPECT_LT(StaticDepthBufferError, WrongJitterError);
     EXPECT_LT(MovingError, WrongMotionError);
 }
 

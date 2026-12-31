@@ -80,15 +80,17 @@ public:
         const TextureDesc& TexDesc    = pTextureVk->GetDesc();
 
         // FFX creates its own view and selects the aspect by the image format, so a depth image must be described
-        // with its depth format. Other images may be typeless and are described with the format of the view.
-        const COMPONENT_TYPE ComponentType = GetTextureFormatAttribs(TexDesc.Format).ComponentType;
+        // with its depth format, which the engine also uses to create a typeless depth image. Other images may be
+        // typeless too, and are described with the format of the view.
+        const TEXTURE_FORMAT DepthFormat   = (TexDesc.BindFlags & BIND_DEPTH_STENCIL) != 0 ? GetDefaultTextureViewFormat(TexDesc, TEXTURE_VIEW_DEPTH_STENCIL) : TexDesc.Format;
+        const COMPONENT_TYPE ComponentType = GetTextureFormatAttribs(DepthFormat).ComponentType;
         const bool           IsDepth       = ComponentType == COMPONENT_TYPE_DEPTH || ComponentType == COMPONENT_TYPE_DEPTH_STENCIL;
 
         // Do not set VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT: FFX takes it for an sRGB image.
         VkImageCreateInfo ImageCI{};
         ImageCI.sType       = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         ImageCI.imageType   = VK_IMAGE_TYPE_2D;
-        ImageCI.format      = TexFormatToVkFormat(IsDepth ? TexDesc.Format : pView->GetDesc().Format);
+        ImageCI.format      = TexFormatToVkFormat(IsDepth ? DepthFormat : pView->GetDesc().Format);
         ImageCI.extent      = {TexDesc.Width, TexDesc.Height, 1};
         ImageCI.mipLevels   = TexDesc.MipLevels;
         ImageCI.arrayLayers = TexDesc.GetArraySize();
@@ -114,6 +116,14 @@ std::unique_ptr<SuperResolutionProvider> CreateFFXProviderVk(IRenderDevice* pDev
 {
     if (pDevice->GetDeviceInfo().Type != RENDER_DEVICE_TYPE_VULKAN || pDevice->GetAdapterInfo().Type == ADAPTER_TYPE_SOFTWARE)
         return nullptr;
+
+    // FFX uses 16-bit floats if the physical device supports them, and can't tell if the feature is enabled.
+    if (pDevice->GetAdapterInfo().Features.ShaderFloat16 != DEVICE_FEATURE_STATE_DISABLED &&
+        pDevice->GetDeviceInfo().Features.ShaderFloat16 != DEVICE_FEATURE_STATE_ENABLED)
+    {
+        LOG_INFO_MESSAGE("The ShaderFloat16 device feature is not enabled. AMD FSR temporal upscaling will be disabled.");
+        return nullptr;
+    }
 
     const FFXFunctions Functions = LoadFFXFunctions("amd_fidelityfx_loader_vk.dll");
     if (!Functions)

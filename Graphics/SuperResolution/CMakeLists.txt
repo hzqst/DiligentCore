@@ -15,12 +15,12 @@ if(PLATFORM_WIN32 AND NOT MINGW_BUILD AND (CMAKE_SIZEOF_VOID_P EQUAL 8) AND ("${
         set(DILIGENT_DSR_SUPPORTED  TRUE CACHE INTERNAL "DirectSR is supported on Win32 platform")
     endif()
 endif()
+# Graphics/CMakeLists.txt enables DLSS on Linux x86_64 with Vulkan, where NGX ships its Linux loader.
+
 # AMD ships the FFX runtime for Windows x64 only.
-set(DILIGENT_FFX_SUPPORTED FALSE CACHE INTERNAL "AMD FSR SDK (FidelityFX API) is not supported")
 if(PLATFORM_WIN32 AND NOT MINGW_BUILD AND (CMAKE_SIZEOF_VOID_P EQUAL 8) AND NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "ARM" AND (D3D12_SUPPORTED OR VULKAN_SUPPORTED))
     set(DILIGENT_FFX_SUPPORTED TRUE CACHE INTERNAL "AMD FSR SDK (FidelityFX API) is supported on Windows x64")
 endif()
-# Graphics/CMakeLists.txt enables DLSS on Linux x86_64 with Vulkan, where NGX ships its Linux loader.
 
 if(${DILIGENT_NO_DLSS})
     set(DILIGENT_DLSS_SUPPORTED FALSE CACHE INTERNAL "DLSS is forcibly disabled")
@@ -44,7 +44,8 @@ if(DILIGENT_FFX_SUPPORTED)
         GIT_TAG 21f9fd5c9fd8ef43814be125530f79abd4393340
     )
     FetchContent_MakeAvailable(ffx-sdk)
-    set(DILIGENT_FFX_BACKENDS)
+    # Do not unset the variable: that would expose the cached list of the previous configuration.
+    set(DILIGENT_FFX_BACKENDS "")
     if(D3D12_SUPPORTED)
         list(APPEND DILIGENT_FFX_BACKENDS dx12)
     endif()
