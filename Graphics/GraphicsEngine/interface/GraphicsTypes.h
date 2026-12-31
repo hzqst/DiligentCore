@@ -3493,6 +3493,10 @@ struct EngineCreateInfo
 
     /// Id of the hardware adapter the engine should use.
     /// Call IEngineFactory::EnumerateAdapters() to get the list of available adapters.
+    ///
+    /// \note  The id is an index in the list of adapters that support the minimum version.
+    ///        Enumerate the adapters with the same version as GraphicsAPIVersion, otherwise
+    ///        the id may refer to a different adapter.
     Uint32                   AdapterId              DEFAULT_INITIALIZER(DEFAULT_ADAPTER_ID);
 
     /// Minimum required graphics API version (feature level for Direct3D).

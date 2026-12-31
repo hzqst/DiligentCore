@@ -746,6 +746,12 @@ GraphicsAdapterInfo EngineFactoryD3D12Impl::GetGraphicsAdapterInfo(void*        
                 break;
             }
         }
+        if (!d3d12Device)
+        {
+            // The creation can fail even though the adapter has passed CheckAdapterD3D12Compatibility().
+            LOG_WARNING_MESSAGE("Failed to create Direct3D12 device for adapter '", AdapterInfo.Description, "'. Its features and properties are unknown.");
+            return AdapterInfo;
+        }
     }
 
     {

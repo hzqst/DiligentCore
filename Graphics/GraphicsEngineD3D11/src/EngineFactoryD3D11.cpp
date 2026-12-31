@@ -55,8 +55,8 @@ namespace Diligent
 bool CheckAdapterD3D11Compatibility(IDXGIAdapter1* pDXGIAdapter, D3D_FEATURE_LEVEL FeatureLevel)
 {
     HRESULT hr = D3D11CreateDevice(
-        nullptr,
-        D3D_DRIVER_TYPE_NULL, // There is no need to create a real hardware device.
+        pDXGIAdapter,
+        D3D_DRIVER_TYPE_UNKNOWN, // Required when the adapter is specified.
         0,
         0,                 // Flags.
         &FeatureLevel,     // Feature levels.
@@ -473,7 +473,12 @@ GraphicsAdapterInfo EngineFactoryD3D11Impl::GetGraphicsAdapterInfo(void*        
     if (!pd3d11Device)
     {
         CreateD3D11DeviceAndContextForAdapter(pDXIAdapter, D3D_DRIVER_TYPE_UNKNOWN, 0, &pd3d11Device, nullptr);
-        VERIFY_EXPR(pd3d11Device);
+        if (!pd3d11Device)
+        {
+            // The creation can fail even though the adapter has passed CheckAdapterD3D11Compatibility().
+            LOG_WARNING_MESSAGE("Failed to create Direct3D11 device for adapter '", AdapterInfo.Description, "'. Its features and properties are unknown.");
+            return AdapterInfo;
+        }
     }
 
     DeviceFeatures& Features = AdapterInfo.Features;
