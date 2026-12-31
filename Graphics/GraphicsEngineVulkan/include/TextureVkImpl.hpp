@@ -79,6 +79,9 @@ public:
     /// Implementation of ITextureVk::GetVkImageInfo().
     virtual void DILIGENT_CALL_TYPE GetVkImageInfo(TextureNativeInfoVk& Info) const override final;
 
+    /// Returns all aspects of the image. A typeless depth texture has the depth aspect.
+    VkImageAspectFlags GetVkAspectMask() const { return m_VkAspectMask; }
+
     VkBuffer GetVkStagingBuffer() const
     {
         return m_StagingBuffer;
@@ -117,6 +120,8 @@ protected:
     VulkanUtilities::ImageViewWrapper CreateImageView(TextureViewDesc& ViewDesc);
 
     void InitSparseProperties() noexcept(false);
+
+    const VkImageAspectFlags m_VkAspectMask;
 
     VkFormat           m_VkFormat     = VK_FORMAT_UNDEFINED;
     VkImageCreateFlags m_VkImageFlags = 0;

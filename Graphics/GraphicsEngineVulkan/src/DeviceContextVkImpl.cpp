@@ -2534,12 +2534,8 @@ void DeviceContextVkImpl::CopyTexture(const CopyTextureAttribs& CopyAttribs)
         CopyRegion.extent.height = std::max(pSrcBox->Height(), 1u);
         CopyRegion.extent.depth  = std::max(pSrcBox->Depth(), 1u);
 
-        auto GetAspectMak = [](TEXTURE_FORMAT Format) -> VkImageAspectFlags {
-            const TextureFormatAttribs& FmtAttribs = GetTextureFormatAttribs(Format);
-            return ComponentTypeToVkAspectMask(FmtAttribs.ComponentType);
-        };
-        VkImageAspectFlags aspectMask = GetAspectMak(SrcTexDesc.Format);
-        DEV_CHECK_ERR(aspectMask == GetAspectMak(DstTexDesc.Format), "Vulkan spec requires that dst and src aspect masks must match");
+        const VkImageAspectFlags aspectMask = pSrcTexVk->GetVkAspectMask();
+        DEV_CHECK_ERR(aspectMask == pDstTexVk->GetVkAspectMask(), "Vulkan spec requires that dst and src aspect masks must match");
 
         CopyRegion.srcSubresource.baseArrayLayer = CopyAttribs.SrcSlice;
         CopyRegion.srcSubresource.layerCount     = 1;
@@ -2714,7 +2710,7 @@ void DeviceContextVkImpl::GenerateMips(ITextureView* pTexView)
 
 static VkBufferImageCopy GetBufferImageCopyInfo(Uint64             BufferOffset,
                                                 Uint32             BufferRowStrideInTexels,
-                                                const TextureDesc& TexDesc,
+                                                VkImageAspectFlags AspectMask,
                                                 const Box&         Region,
                                                 Uint32             MipLevel,
                                                 Uint32             ArraySlice)
@@ -2729,11 +2725,8 @@ static VkBufferImageCopy GetBufferImageCopyInfo(Uint64             BufferOffset,
     CopyRegion.bufferRowLength   = BufferRowStrideInTexels;
     CopyRegion.bufferImageHeight = 0;
 
-    const TextureFormatAttribs& FmtAttribs = GetTextureFormatAttribs(TexDesc.Format);
     // The aspectMask member of imageSubresource must only have a single bit set (18.4)
-    if (FmtAttribs.ComponentType == COMPONENT_TYPE_DEPTH)
-        CopyRegion.imageSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-    else if (FmtAttribs.ComponentType == COMPONENT_TYPE_DEPTH_STENCIL)
+    if (AspectMask == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
     {
         UNSUPPORTED("Updating depth-stencil texture is not currently supported");
         // When copying to or from a depth or stencil aspect, the data in buffer memory uses a layout
@@ -2743,7 +2736,7 @@ static VkBufferImageCopy GetBufferImageCopyInfo(Uint64             BufferOffset,
         // other specifies the stencil aspect.
     }
     else
-        CopyRegion.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        CopyRegion.imageSubresource.aspectMask = AspectMask;
 
     CopyRegion.imageSubresource.baseArrayLayer = ArraySlice;
     CopyRegion.imageSubresource.layerCount     = 1;
@@ -2785,8 +2778,7 @@ void DeviceContextVkImpl::CopyBufferToTexture(VkBuffer                       vkS
     TransitionOrVerifyTextureState(DstTextureVk, DstTextureTransitionMode, RESOURCE_STATE_COPY_DEST, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                    "Using texture as copy destination (DeviceContextVkImpl::CopyBufferToTexture)");
 
-    const TextureDesc& TexDesc     = DstTextureVk.GetDesc();
-    VkBufferImageCopy  BuffImgCopy = GetBufferImageCopyInfo(SrcBufferOffset, SrcBufferRowStrideInTexels, TexDesc, DstRegion, DstMipLevel, DstArraySlice);
+    VkBufferImageCopy BuffImgCopy = GetBufferImageCopyInfo(SrcBufferOffset, SrcBufferRowStrideInTexels, DstTextureVk.GetVkAspectMask(), DstRegion, DstMipLevel, DstArraySlice);
 
     m_CommandBuffer.CopyBufferToImage(
         vkSrcBuffer,
@@ -2809,8 +2801,7 @@ void DeviceContextVkImpl::CopyTextureToBuffer(TextureVkImpl&                 Src
     TransitionOrVerifyTextureState(SrcTextureVk, SrcTextureTransitionMode, RESOURCE_STATE_COPY_SOURCE, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                    "Using texture as source destination (DeviceContextVkImpl::CopyTextureToBuffer)");
 
-    const TextureDesc& TexDesc     = SrcTextureVk.GetDesc();
-    VkBufferImageCopy  BuffImgCopy = GetBufferImageCopyInfo(DstBufferOffset, DstBufferRowStrideInTexels, TexDesc, SrcRegion, SrcMipLevel, SrcArraySlice);
+    VkBufferImageCopy BuffImgCopy = GetBufferImageCopyInfo(DstBufferOffset, DstBufferRowStrideInTexels, SrcTextureVk.GetVkAspectMask(), SrcRegion, SrcMipLevel, SrcArraySlice);
 
     m_CommandBuffer.CopyImageToBuffer(
         SrcTextureVk.GetVkImage(),
@@ -3209,19 +3200,10 @@ void DeviceContextVkImpl::TransitionTextureState(TextureVkImpl&           Textur
 
     if (pSubresRange->aspectMask == 0)
     {
-        const TextureDesc&          TexDesc    = TextureVk.GetDesc();
-        const TextureFormatAttribs& FmtAttribs = GetTextureFormatAttribs(TexDesc.Format);
-        if (FmtAttribs.ComponentType == COMPONENT_TYPE_DEPTH)
-            pSubresRange->aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-        else if (FmtAttribs.ComponentType == COMPONENT_TYPE_DEPTH_STENCIL)
-        {
-            // If image has a depth / stencil format with both depth and stencil components, then the
-            // aspectMask member of subresourceRange must include both VK_IMAGE_ASPECT_DEPTH_BIT and
-            // VK_IMAGE_ASPECT_STENCIL_BIT
-            pSubresRange->aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
-        }
-        else
-            pSubresRange->aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        // If image has a depth / stencil format with both depth and stencil components, then the
+        // aspectMask member of subresourceRange must include both VK_IMAGE_ASPECT_DEPTH_BIT and
+        // VK_IMAGE_ASPECT_STENCIL_BIT
+        pSubresRange->aspectMask = TextureVk.GetVkAspectMask();
     }
 
     // Always add barrier after writes.
@@ -3630,12 +3612,10 @@ void DeviceContextVkImpl::ResolveTextureSubresource(ITexture*                   
     TransitionOrVerifyTextureState(*pDstTexVk, ResolveAttribs.DstTextureTransitionMode, RESOURCE_STATE_RESOLVE_DEST, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                    "Resolving multi-sampled texture (DeviceContextVkImpl::ResolveTextureSubresource)");
 
-    const TextureFormatAttribs& ResolveFmtAttribs = GetTextureFormatAttribs(SrcTexDesc.Format);
-    DEV_CHECK_ERR(ResolveFmtAttribs.ComponentType != COMPONENT_TYPE_DEPTH && ResolveFmtAttribs.ComponentType != COMPONENT_TYPE_DEPTH_STENCIL,
-                  "Vulkan only allows resolve operation for color formats");
-    (void)ResolveFmtAttribs;
     // The aspectMask member of srcSubresource and dstSubresource must only contain VK_IMAGE_ASPECT_COLOR_BIT (18.6)
-    VkImageAspectFlags aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    constexpr VkImageAspectFlags aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    DEV_CHECK_ERR(pSrcTexVk->GetVkAspectMask() == aspectMask && pDstTexVk->GetVkAspectMask() == aspectMask,
+                  "Vulkan only allows resolve operation for color formats");
 
     VkImageResolve ResolveRegion;
     ResolveRegion.srcSubresource.baseArrayLayer = ResolveAttribs.SrcSlice;
@@ -4295,8 +4275,7 @@ void DeviceContextVkImpl::BindSparseResourceMemory(const BindSparseResourceMemor
         const TextureVkImpl*               pTexVk         = ClassPtrCast<const TextureVkImpl>(TexBind.pTexture);
         const TextureDesc&                 TexDesc        = pTexVk->GetDesc();
         const SparseTextureProperties&     TexSparseProps = pTexVk->GetSparseProperties();
-        const TextureFormatAttribs&        FmtAttribs     = GetTextureFormatAttribs(TexDesc.Format);
-        const VkImageAspectFlags           aspectMask     = ComponentTypeToVkAspectMask(FmtAttribs.ComponentType);
+        const VkImageAspectFlags           aspectMask     = pTexVk->GetVkAspectMask();
 
         Uint32 NumImageBindsInRange = 0;
         for (Uint32 r = 0; r < TexBind.NumRanges; ++r)
