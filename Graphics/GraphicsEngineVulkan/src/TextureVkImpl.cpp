@@ -41,6 +41,29 @@ namespace Diligent
 namespace
 {
 
+// Returns the format the image is created with: for a typeless format, the format of the primary view.
+TEXTURE_FORMAT GetImageFormat(const TextureDesc& Desc)
+{
+    if (!GetTextureFormatAttribs(Desc.Format).IsTypeless)
+        return Desc.Format;
+
+    TEXTURE_VIEW_TYPE PrimaryViewType;
+    if (Desc.BindFlags & BIND_DEPTH_STENCIL)
+        PrimaryViewType = TEXTURE_VIEW_DEPTH_STENCIL;
+    else if (Desc.BindFlags & BIND_UNORDERED_ACCESS)
+        PrimaryViewType = TEXTURE_VIEW_UNORDERED_ACCESS;
+    else if (Desc.BindFlags & BIND_RENDER_TARGET)
+        PrimaryViewType = TEXTURE_VIEW_RENDER_TARGET;
+    else
+        PrimaryViewType = TEXTURE_VIEW_SHADER_RESOURCE;
+    return GetDefaultTextureViewFormat(Desc, PrimaryViewType);
+}
+
+VkImageAspectFlags GetImageAspectMask(const TextureDesc& Desc)
+{
+    return ComponentTypeToVkAspectMask(GetTextureFormatAttribs(GetImageFormat(Desc)).ComponentType);
+}
+
 VkImageCreateInfo TextureDescToVkImageCreateInfo(const TextureDesc& Desc, const RenderDeviceVkImpl* pRenderDeviceVk) noexcept
 {
     const bool                  IsMemoryless         = (Desc.MiscFlags & MISC_TEXTURE_FLAG_MEMORYLESS) != 0;
@@ -75,20 +98,7 @@ VkImageCreateInfo TextureDescToVkImageCreateInfo(const TextureDesc& Desc, const 
         LOG_ERROR_AND_THROW("Unknown texture type");
     }
 
-    TEXTURE_FORMAT InternalTexFmt = Desc.Format;
-    if (FmtAttribs.IsTypeless)
-    {
-        TEXTURE_VIEW_TYPE PrimaryViewType;
-        if (Desc.BindFlags & BIND_DEPTH_STENCIL)
-            PrimaryViewType = TEXTURE_VIEW_DEPTH_STENCIL;
-        else if (Desc.BindFlags & BIND_UNORDERED_ACCESS)
-            PrimaryViewType = TEXTURE_VIEW_UNORDERED_ACCESS;
-        else if (Desc.BindFlags & BIND_RENDER_TARGET)
-            PrimaryViewType = TEXTURE_VIEW_RENDER_TARGET;
-        else
-            PrimaryViewType = TEXTURE_VIEW_SHADER_RESOURCE;
-        InternalTexFmt = GetDefaultTextureViewFormat(Desc, PrimaryViewType);
-    }
+    const TEXTURE_FORMAT InternalTexFmt = GetImageFormat(Desc);
 
     ImageCI.format = TexFormatToVkFormat(InternalTexFmt);
 
@@ -221,7 +231,8 @@ TextureVkImpl::TextureVkImpl(IReferenceCounters*        pRefCounters,
         TexViewObjAllocator,
         pRenderDeviceVk,
         TexDesc
-    }
+    },
+    m_VkAspectMask{GetImageAspectMask(m_Desc)}
 // clang-format on
 {
     if (m_Desc.Usage == USAGE_IMMUTABLE && (pInitData == nullptr || pInitData->pSubResources == nullptr))
@@ -338,7 +349,7 @@ bool TextureVkImpl::InitializeContentOnHost(const TextureData&          InitData
         LOG_ERROR_AND_THROW("Incorrect number of subresources in init data. ", ExpectedNumSubresources, " expected, while ", InitData.NumSubresources, " provided");
 
     VERIFY(FmtAttribs.ComponentType != COMPONENT_TYPE_DEPTH_STENCIL, "Initializing depth-stencil texture is currently not supported.");
-    const VkImageAspectFlags aspectMask = ComponentTypeToVkAspectMask(FmtAttribs.ComponentType);
+    const VkImageAspectFlags aspectMask = GetVkAspectMask();
 
     std::vector<VkMemoryToImageCopyEXT> vkCopyRegions(InitData.NumSubresources);
 
@@ -435,7 +446,7 @@ void TextureVkImpl::InitializeContentOnDevice(const TextureData&          InitDa
     GetDevice()->AllocateTransientCmdPool(CmdQueueInd, CmdPool, CmdBuffer, "Transient command pool to copy staging data to a device buffer");
 
     VERIFY(FmtAttribs.ComponentType != COMPONENT_TYPE_DEPTH_STENCIL, "Initializing depth-stencil texture is currently not supported.");
-    const VkImageAspectFlags aspectMask = ComponentTypeToVkAspectMask(FmtAttribs.ComponentType);
+    const VkImageAspectFlags aspectMask = GetVkAspectMask();
 
     // For either clear or copy command, dst layout must be VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
     VkImageSubresourceRange SubresRange;
@@ -687,6 +698,7 @@ TextureVkImpl::TextureVkImpl(IReferenceCounters*        pRefCounters,
                              RESOURCE_STATE             InitialState,
                              VkImage                    VkImageHandle) :
     TTextureBase{pRefCounters, TexViewObjAllocator, pDeviceVk, TexDesc},
+    m_VkAspectMask{GetImageAspectMask(m_Desc)},
     m_VulkanImage{VkImageHandle}
 {
     SetState(InitialState);

@@ -62,20 +62,11 @@ void GenerateMips(TextureViewVkImpl& TexView, DeviceContextVkImpl& Ctx)
                   "' which is in RESOURCE_STATE_UNDEFINED state ."
                   "This is not expected in Vulkan backend as textures are transition to a defined state when created.");
 
-    const TextureFormatAttribs& FmtAttribs = GetTextureFormatAttribs(ViewDesc.Format);
-
     VkImageSubresourceRange SubresRange{};
-    if (FmtAttribs.ComponentType == COMPONENT_TYPE_DEPTH)
-        SubresRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-    else if (FmtAttribs.ComponentType == COMPONENT_TYPE_DEPTH_STENCIL)
-    {
-        // If image has a depth / stencil format with both depth and stencil components, then the
-        // aspectMask member of subresourceRange must include both VK_IMAGE_ASPECT_DEPTH_BIT and
-        // VK_IMAGE_ASPECT_STENCIL_BIT
-        SubresRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
-    }
-    else
-        SubresRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    // If image has a depth / stencil format with both depth and stencil components, then the
+    // aspectMask member of subresourceRange must include both VK_IMAGE_ASPECT_DEPTH_BIT and
+    // VK_IMAGE_ASPECT_STENCIL_BIT
+    SubresRange.aspectMask     = pTexVk->GetVkAspectMask();
     SubresRange.baseArrayLayer = ViewDesc.FirstArraySlice;
     SubresRange.layerCount     = ViewDesc.NumArraySlices;
     SubresRange.baseMipLevel   = ViewDesc.MostDetailedMip;
