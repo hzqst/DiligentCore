@@ -29,6 +29,7 @@
 
 #include "DXGITypeConversions.hpp"
 #include "EngineFactoryBase.hpp"
+#include "IndirectDisplayAdapter.hpp"
 
 /// \file
 /// Implementation of the Diligent::EngineFactoryD3DBase template class
@@ -167,8 +168,16 @@ public:
         {
             DXGI_ADAPTER_DESC1 AdapterDesc;
             pDXIAdapter->GetDesc1(&AdapterDesc);
-            if (AdapterLUID != LUID{} && AdapterDesc.AdapterLuid != AdapterLUID)
+            if (AdapterLUID != LUID{})
+            {
+                if (AdapterDesc.AdapterLuid != AdapterLUID)
+                    continue;
+            }
+            else if (IsIndirectDisplayAdapter(AdapterDesc.AdapterLuid))
+            {
+                // Do not list the adapter that renders for the display twice.
                 continue;
+            }
 
             bool IsCompatibleAdapter = CheckAdapterCompatibility<DevType>(pDXIAdapter, d3dFeatureLevel);
             if (IsCompatibleAdapter)

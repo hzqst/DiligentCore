@@ -42,6 +42,7 @@ set(INCLUDE
     include/D3DViewDescConversionImpl.hpp
     include/DXGITypeConversions.hpp
     include/EngineFactoryD3DBase.hpp
+    include/IndirectDisplayAdapter.hpp
     include/PipelineStateD3DBase.hpp
     include/RenderDeviceD3DBase.hpp
     include/ShaderD3DBase.hpp
@@ -59,6 +60,7 @@ set(SOURCE
     src/D3DCommonTypeConversions.cpp
     src/D3DShaderResourceValidation.cpp
     src/DXGITypeConversions.cpp
+    src/IndirectDisplayAdapter.cpp
     src/ShaderD3DBase.cpp
     src/ShaderResources.cpp
     src/SwapChainD3DBase.cpp
