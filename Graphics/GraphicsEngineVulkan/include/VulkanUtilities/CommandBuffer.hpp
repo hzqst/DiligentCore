@@ -337,14 +337,7 @@ public:
         m_State.Framebuffer       = VK_NULL_HANDLE;
         m_State.FramebufferWidth  = 0;
         m_State.FramebufferHeight = 0;
-        if (m_State.InsidePassQueries != 0)
-        {
-            LOG_ERROR_MESSAGE("Ending render pass while there are outstanding queries that have been started inside the pass, "
-                              "but have not been ended. Vulkan requires that a query must either begin and end inside the same "
-                              "subpass of a render pass instance, or must both begin and end outside of a render pass "
-                              "instance (i.e. contain entire render pass instances). "
-                              "(https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html#VUID-vkCmdEndRenderPass-None-07004)");
-        }
+        CheckOutstandingInsidePassQueries();
     }
 
     __forceinline void NextSubpass()
@@ -375,6 +368,7 @@ public:
         VERIFY(m_State.DynamicRenderingHash != 0, "Rendering has not begun");
         vkCmdEndRenderingKHR(m_VkCmdBuffer);
         m_State.DynamicRenderingHash = 0;
+        CheckOutstandingInsidePassQueries();
     }
 
     __forceinline void EndRenderScope()
@@ -855,6 +849,18 @@ public:
         uint32_t      OutsidePassQueries   = 0;
         size_t        DynamicRenderingHash = 0;
     };
+
+    void CheckOutstandingInsidePassQueries() const
+    {
+        if (m_State.InsidePassQueries != 0)
+        {
+            LOG_ERROR_MESSAGE("Ending render pass while there are outstanding queries that have been started inside the pass, "
+                              "but have not been ended. Vulkan requires that a query must either begin and end inside the same "
+                              "subpass of a render pass instance, or must both begin and end outside of a render pass "
+                              "instance (i.e. contain entire render pass instances). "
+                              "(https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html#VUID-vkCmdEndRenderPass-None-07004)");
+        }
+    }
 
     __forceinline bool IsInRenderScope() const { return m_State.RenderPass != VK_NULL_HANDLE || m_State.DynamicRenderingHash != 0; }
 

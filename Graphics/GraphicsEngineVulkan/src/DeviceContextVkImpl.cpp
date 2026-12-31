@@ -3142,7 +3142,7 @@ void DeviceContextVkImpl::EndQuery(IQuery* pQuery)
         }
         else
         {
-            if (!m_CommandBuffer.GetState().RenderPass)
+            if (!m_CommandBuffer.IsInRenderScope())
                 LOG_ERROR_MESSAGE("The query was started inside render pass, but is being ended outside of render pass. "
                                   "Vulkan requires that a query must either begin and end inside the same "
                                   "subpass of a render pass instance, or must both begin and end outside of a render pass "
@@ -3168,6 +3168,8 @@ void DeviceContextVkImpl::TransitionImageLayout(ITexture* pTexture, VkImageLayou
     RESOURCE_STATE NewState = VkImageLayoutToResourceState(NewLayout);
     if (!pTextureVk->CheckState(NewState))
     {
+        // Pending clears must be recorded before the layout changes
+        CommitDynamicRenderPassIfClearsPending();
         TransitionTextureState(*pTextureVk, RESOURCE_STATE_UNKNOWN, NewState, STATE_TRANSITION_FLAG_UPDATE_STATE);
     }
 }
@@ -3304,6 +3306,13 @@ void DeviceContextVkImpl::BufferMemoryBarrier(IBuffer* pBuffer, VkAccessFlags Ne
 VkCommandBuffer DeviceContextVkImpl::GetVkCommandBuffer()
 {
     EnsureVkCmdBuffer();
+    // Commit pending clears and end the render scope started by the engine, so that the application can
+    // record any native command. Keep the scope open inside a render pass started by the application, or
+    // if there is an active query that was started in this scope and thus must be ended in it.
+    if (m_pActiveRenderPass == nullptr && m_CommandBuffer.GetState().InsidePassQueries == 0)
+    {
+        EndRenderScope();
+    }
     m_CommandBuffer.FlushBarriers();
     return m_CommandBuffer.GetVkCmdBuffer();
 }
