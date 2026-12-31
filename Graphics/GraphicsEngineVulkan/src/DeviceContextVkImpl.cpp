@@ -3612,12 +3612,10 @@ void DeviceContextVkImpl::ResolveTextureSubresource(ITexture*                   
     TransitionOrVerifyTextureState(*pDstTexVk, ResolveAttribs.DstTextureTransitionMode, RESOURCE_STATE_RESOLVE_DEST, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                    "Resolving multi-sampled texture (DeviceContextVkImpl::ResolveTextureSubresource)");
 
-    const TextureFormatAttribs& ResolveFmtAttribs = GetTextureFormatAttribs(SrcTexDesc.Format);
-    DEV_CHECK_ERR(ResolveFmtAttribs.ComponentType != COMPONENT_TYPE_DEPTH && ResolveFmtAttribs.ComponentType != COMPONENT_TYPE_DEPTH_STENCIL,
-                  "Vulkan only allows resolve operation for color formats");
-    (void)ResolveFmtAttribs;
     // The aspectMask member of srcSubresource and dstSubresource must only contain VK_IMAGE_ASPECT_COLOR_BIT (18.6)
-    VkImageAspectFlags aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    constexpr VkImageAspectFlags aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    DEV_CHECK_ERR(pSrcTexVk->GetVkAspectMask() == aspectMask && pDstTexVk->GetVkAspectMask() == aspectMask,
+                  "Vulkan only allows resolve operation for color formats");
 
     VkImageResolve ResolveRegion;
     ResolveRegion.srcSubresource.baseArrayLayer = ResolveAttribs.SrcSlice;

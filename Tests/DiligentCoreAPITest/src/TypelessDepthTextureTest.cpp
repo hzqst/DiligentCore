@@ -26,6 +26,7 @@
 
 #include "GPUTestingEnvironment.hpp"
 
+#include <cstring>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -118,7 +119,11 @@ protected:
         {
             const Uint8* pRow = static_cast<const Uint8*>(Mapped.pData) + size_t{y} * static_cast<size_t>(Mapped.Stride);
             for (Uint32 x = 0; x < kTextureSize; ++x)
-                Values.push_back(*reinterpret_cast<const ComponentType*>(pRow + size_t{x} * size_t{TexelSize}));
+            {
+                ComponentType Value;
+                std::memcpy(&Value, pRow + size_t{x} * size_t{TexelSize}, sizeof(Value));
+                Values.push_back(Value);
+            }
         }
         pContext->UnmapTextureSubresource(pStaging, 0, 0);
     }
