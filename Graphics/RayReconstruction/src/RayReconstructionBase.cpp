@@ -47,7 +47,8 @@ void DILIGENT_CALL_TYPE                         RayReconstructionBase::GetJitter
 bool RayReconstructionBase::Validate(const ExecuteRayReconstructionAttribs& A, const Views& R) const
 {
     if (!A.pContext || A.pContext->GetDesc().IsDeferred ||
-        !(A.pContext->GetDesc().QueueType & COMMAND_QUEUE_TYPE_GRAPHICS) ||
+        // Queue types are cumulative masks: transfer and compute queues share bits with the graphics queue
+        (A.pContext->GetDesc().QueueType & COMMAND_QUEUE_TYPE_GRAPHICS) != COMMAND_QUEUE_TYPE_GRAPHICS ||
         A.StateTransitionMode > RESOURCE_STATE_TRANSITION_MODE_VERIFY)
         return false;
 

@@ -347,6 +347,9 @@ DILIGENT_BEGIN_INTERFACE(ISuperResolution, IObject)
     /// All input textures must be in the appropriate states or
     /// StateTransitionMode should be set to RESOURCE_STATE_TRANSITION_MODE_TRANSITION.
     ///
+    /// DLSS and temporal FSR require an immediate context and may flush it, so all active
+    /// queries must be ended before calling this method.
+    ///
     /// \remarks Supported contexts: graphics.
     VIRTUAL Bool METHOD(Execute)(THIS_
                                  const ExecuteSuperResolutionAttribs REF Attribs) PURE;

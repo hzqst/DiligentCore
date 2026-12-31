@@ -101,6 +101,12 @@ public:
 protected:
     NVSDK_NGX_Handle* AcquireFeature(const ExecuteSuperResolutionAttribs& Attribs)
     {
+        if (Attribs.pContext->GetDesc().IsDeferred)
+        {
+            LOG_ERROR_MESSAGE("DLSS upscaling requires an immediate context, as it flushes the context");
+            return nullptr;
+        }
+
         if (std::none_of(m_Contexts.begin(), m_Contexts.end(), [&](const RefCntAutoPtr<IDeviceContext>& Context) { return Context == Attribs.pContext; }))
             m_Contexts.emplace_back(Attribs.pContext);
         const Int32 DLSSCreateFeatureFlags = ComputeDLSSFeatureFlags(m_Desc.Flags, Attribs);
