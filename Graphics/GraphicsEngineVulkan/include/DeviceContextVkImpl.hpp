@@ -423,7 +423,7 @@ public:
 private:
     void               TransitionRenderTargets(RESOURCE_STATE_TRANSITION_MODE StateTransitionMode);
     __forceinline void CommitRenderPassAndFramebuffer(bool VerifyStates);
-    __forceinline void EndRenderScope();
+    __forceinline void EndRenderScope(const char* OperationName);
     void               CommitVkVertexBuffers();
     void               CommitViewports();
     void               CommitScissorRects();

@@ -286,6 +286,27 @@ float4 main() : SV_Target
         CheckColors(m_pRenderTarget, DrawColor, DrawColor);
     }
 
+    RefCntAutoPtr<IQuery> CreateQuery(QUERY_TYPE Type, const char* Name)
+    {
+        QueryDesc Desc;
+        Desc.Name = Name;
+        Desc.Type = Type;
+        RefCntAutoPtr<IQuery> pQuery;
+        m_pDevice->CreateQuery(Desc, &pQuery);
+        return pQuery;
+    }
+
+    // Checks that the state of the command buffer is correct after an error related to queries:
+    // GetVkCommandBuffer() must end the next render scope, or the native commands are not valid.
+    void CheckNativeCopyAfterDraw(IPipelineState* pPSO)
+    {
+        SetRenderTarget();
+        Draw(pPSO);
+        NativeCopyWithBarriers(m_pContext->GetVkCommandBuffer());
+        m_pContext->InvalidateState();
+        CheckColors(m_pCopyDst, DrawColor, DrawColor);
+    }
+
     void TestOcclusionQuery(bool GetCommandBuffer)
     {
         if (!m_pDevice->GetDeviceInfo().Features.OcclusionQueries)
@@ -481,6 +502,205 @@ TEST_F(NativeCommandsTestVk, QueryInsideRenderScope)
 TEST_F(NativeCommandsTestVk, GetCommandBufferInsideQuery)
 {
     TestOcclusionQuery(true);
+}
+
+// A transition must end the render scope, so a query that was started inside it becomes invalid
+TEST_F(NativeCommandsTestVk, TransitionInsideQuery)
+{
+    if (!m_pDevice->GetDeviceInfo().Features.OcclusionQueries)
+        GTEST_SKIP() << "Occlusion queries are not supported by this device";
+
+    RefCntAutoPtr<IPipelineState> pPSO = CreatePSO();
+    ASSERT_NE(pPSO, nullptr);
+    RefCntAutoPtr<IQuery> pQuery = CreateQuery(QUERY_TYPE_OCCLUSION, "Native commands test query");
+    ASSERT_NE(pQuery, nullptr);
+
+    SetRenderTarget();
+    Draw(pPSO);
+    m_pContext->BeginQuery(pQuery);
+    Draw(pPSO);
+    {
+        // The errors are listed in reverse order. The last two are reported by the validation layers.
+        TestingEnvironment::ErrorScope ExpectedErrors{
+            "vkCmdEndQuery",
+            "vkCmdEndRender",
+            "Image layout transition ends the render pass",
+        };
+        m_pContext->TransitionResourceState(StateTransitionDesc{m_pCopyDst, RESOURCE_STATE_COPY_DEST, RESOURCE_STATE_COPY_DEST, STATE_TRANSITION_FLAG_UPDATE_STATE});
+        m_pContext->EndQuery(pQuery);
+    }
+
+    CheckNativeCopyAfterDraw(pPSO);
+}
+
+// Ending a query that was started outside of the render scope ends the scope
+TEST_F(NativeCommandsTestVk, EndOuterQueryInsideQuery)
+{
+    const DeviceFeatures& Features = m_pDevice->GetDeviceInfo().Features;
+    if (!Features.OcclusionQueries || !Features.PipelineStatisticsQueries)
+        GTEST_SKIP() << "Occlusion or pipeline statistics queries are not supported by this device";
+
+    RefCntAutoPtr<IPipelineState> pPSO = CreatePSO();
+    ASSERT_NE(pPSO, nullptr);
+    RefCntAutoPtr<IQuery> pOuterQuery = CreateQuery(QUERY_TYPE_PIPELINE_STATISTICS, "Native commands test outer query");
+    ASSERT_NE(pOuterQuery, nullptr);
+    RefCntAutoPtr<IQuery> pInnerQuery = CreateQuery(QUERY_TYPE_OCCLUSION, "Native commands test inner query");
+    ASSERT_NE(pInnerQuery, nullptr);
+
+    SetRenderTarget();
+    m_pContext->BeginQuery(pOuterQuery);
+    Draw(pPSO);
+    m_pContext->BeginQuery(pInnerQuery);
+    Draw(pPSO);
+    {
+        // The errors are listed in reverse order. The last two are reported by the validation layers.
+        TestingEnvironment::ErrorScope ExpectedErrors{
+            "vkCmdEndQuery",
+            "vkCmdEndRender",
+            "EndQuery ends the render pass",
+        };
+        m_pContext->EndQuery(pOuterQuery);
+        m_pContext->EndQuery(pInnerQuery);
+    }
+
+    CheckNativeCopyAfterDraw(pPSO);
+}
+
+// Both occlusion query types use the same Vulkan type and can't be active at the same time
+TEST_F(NativeCommandsTestVk, OverlappingOcclusionQueries)
+{
+    const DeviceFeatures& Features = m_pDevice->GetDeviceInfo().Features;
+    if (!Features.OcclusionQueries || !Features.BinaryOcclusionQueries)
+        GTEST_SKIP() << "Occlusion or binary occlusion queries are not supported by this device";
+
+    RefCntAutoPtr<IPipelineState> pPSO = CreatePSO();
+    ASSERT_NE(pPSO, nullptr);
+    RefCntAutoPtr<IQuery> pQuery = CreateQuery(QUERY_TYPE_OCCLUSION, "Native commands test occlusion query");
+    ASSERT_NE(pQuery, nullptr);
+    RefCntAutoPtr<IQuery> pBinaryQuery = CreateQuery(QUERY_TYPE_BINARY_OCCLUSION, "Native commands test binary query");
+    ASSERT_NE(pBinaryQuery, nullptr);
+
+    SetRenderTarget();
+    m_pContext->BeginQuery(pQuery);
+    {
+        TestingEnvironment::ErrorScope ExpectedErrors{"Unable to begin query 'Native commands test binary query'"};
+        m_pContext->BeginQuery(pBinaryQuery);
+    }
+    Draw(pPSO);
+    {
+        // This must not end the first query
+        TestingEnvironment::ErrorScope ExpectedErrors{"Unable to end query 'Native commands test binary query'"};
+        m_pContext->EndQuery(pBinaryQuery);
+    }
+    Draw(pPSO);
+    m_pContext->EndQuery(pQuery);
+
+    // The rejected query can be used again
+    m_pContext->BeginQuery(pBinaryQuery);
+    Draw(pPSO);
+    m_pContext->EndQuery(pBinaryQuery);
+    m_pContext->WaitForIdle();
+
+    QueryDataOcclusion QueryData;
+    ASSERT_TRUE(pQuery->GetData(&QueryData, sizeof(QueryData)));
+    EXPECT_EQ(Uint64{RTSize} * RTSize * 2, QueryData.NumSamples);
+
+    QueryDataBinaryOcclusion BinaryQueryData;
+    ASSERT_TRUE(pBinaryQuery->GetData(&BinaryQueryData, sizeof(BinaryQueryData)));
+    EXPECT_TRUE(BinaryQueryData.AnySamplePassed);
+}
+
+// Every dispatch reads what the previous one has written, so there must be a barrier between them
+// although the buffer stays in the unordered access state
+TEST_F(NativeCommandsTestVk, BufferMemoryBarrierBetweenWrites)
+{
+    static constexpr Uint32 NumElements   = 64; // Must match the shader
+    static constexpr Uint32 NumDispatches = 256;
+
+    static constexpr char CSSource[] = R"(
+RWByteAddressBuffer g_Data;
+
+[numthreads(64, 1, 1)]
+void main(uint Id : SV_DispatchThreadID)
+{
+    uint Value = g_Data.Load(Id * 4u);
+    // Increase the time between the read and the write
+    uint Hash = Value;
+    for (uint i = 0u; i < 1024u; ++i)
+        Hash = Hash * 1664525u + 1013904223u;
+    g_Data.Store((Id + 64u) * 4u, Hash);
+    g_Data.Store(Id * 4u, Value + 1u);
+}
+)";
+
+    ShaderCreateInfo ShaderCI;
+    ShaderCI.SourceLanguage = SHADER_SOURCE_LANGUAGE_HLSL;
+    ShaderCI.EntryPoint     = "main";
+    ShaderCI.Desc           = {"Native commands test - CS", SHADER_TYPE_COMPUTE, true};
+    ShaderCI.Source         = CSSource;
+    RefCntAutoPtr<IShader> pCS;
+    m_pDevice->CreateShader(ShaderCI, &pCS);
+    ASSERT_NE(pCS, nullptr);
+
+    ComputePipelineStateCreateInfo PSOCreateInfo;
+    PSOCreateInfo.PSODesc.Name                               = "Native commands compute test";
+    PSOCreateInfo.PSODesc.PipelineType                       = PIPELINE_TYPE_COMPUTE;
+    PSOCreateInfo.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE;
+    PSOCreateInfo.pCS                                        = pCS;
+    RefCntAutoPtr<IPipelineState> pPSO;
+    m_pDevice->CreateComputePipelineState(PSOCreateInfo, &pPSO);
+    ASSERT_NE(pPSO, nullptr);
+
+    const std::vector<Uint32> InitialData(NumElements * 2);
+
+    BufferDesc BuffDesc;
+    BuffDesc.Name      = "Native commands test buffer";
+    BuffDesc.Size      = InitialData.size() * sizeof(InitialData[0]);
+    BuffDesc.BindFlags = BIND_UNORDERED_ACCESS;
+    BuffDesc.Mode      = BUFFER_MODE_RAW;
+    BufferData             BuffData{InitialData.data(), BuffDesc.Size};
+    RefCntAutoPtr<IBuffer> pBuffer;
+    m_pDevice->CreateBuffer(BuffDesc, &BuffData, &pBuffer);
+    ASSERT_NE(pBuffer, nullptr);
+
+    BuffDesc.Name           = "Native commands test staging buffer";
+    BuffDesc.Usage          = USAGE_STAGING;
+    BuffDesc.BindFlags      = BIND_NONE;
+    BuffDesc.Mode           = BUFFER_MODE_UNDEFINED;
+    BuffDesc.CPUAccessFlags = CPU_ACCESS_READ;
+    RefCntAutoPtr<IBuffer> pStagingBuffer;
+    m_pDevice->CreateBuffer(BuffDesc, nullptr, &pStagingBuffer);
+    ASSERT_NE(pStagingBuffer, nullptr);
+
+    RefCntAutoPtr<IShaderResourceBinding> pSRB;
+    pPSO->CreateShaderResourceBinding(&pSRB, true);
+    ASSERT_NE(pSRB, nullptr);
+    pSRB->GetVariableByName(SHADER_TYPE_COMPUTE, "g_Data")->Set(pBuffer->GetDefaultView(BUFFER_VIEW_UNORDERED_ACCESS));
+
+    m_pContext->SetPipelineState(pPSO);
+    m_pContext->CommitShaderResources(pSRB, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    for (Uint32 i = 0; i < NumDispatches; ++i)
+    {
+        m_pContext->BufferMemoryBarrier(pBuffer, VK_ACCESS_SHADER_WRITE_BIT);
+        m_pContext->DispatchCompute(DispatchComputeAttribs{1, 1, 1});
+    }
+    EXPECT_EQ(RESOURCE_STATE_UNORDERED_ACCESS, pBuffer->GetState());
+
+    m_pContext->CopyBuffer(pBuffer, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
+                           pStagingBuffer, 0, BuffDesc.Size, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    m_pContext->WaitForIdle();
+
+    PVoid pData = nullptr;
+    m_pContext->MapBuffer(pStagingBuffer, MAP_READ, MAP_FLAG_DO_NOT_WAIT, pData);
+    ASSERT_NE(pData, nullptr);
+    Uint32 NumMismatches = 0;
+    for (Uint32 i = 0; i < NumElements; ++i)
+    {
+        if (static_cast<const Uint32*>(pData)[i] != NumDispatches)
+            ++NumMismatches;
+    }
+    m_pContext->UnmapBuffer(pStagingBuffer, MAP_READ);
+    EXPECT_EQ(0u, NumMismatches);
 }
 
 } // namespace

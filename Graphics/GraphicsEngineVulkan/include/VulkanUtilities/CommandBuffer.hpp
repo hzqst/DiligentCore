@@ -328,16 +328,16 @@ public:
         }
     }
 
-    __forceinline void EndRenderPass()
+    __forceinline void EndRenderPass(const char* OperationName)
     {
         VERIFY(m_State.RenderPass != VK_NULL_HANDLE, "Render pass has not been started");
         VERIFY_EXPR(m_VkCmdBuffer != VK_NULL_HANDLE);
+        CheckOutstandingInsidePassQueries(OperationName);
         vkCmdEndRenderPass(m_VkCmdBuffer);
         m_State.RenderPass        = VK_NULL_HANDLE;
         m_State.Framebuffer       = VK_NULL_HANDLE;
         m_State.FramebufferWidth  = 0;
         m_State.FramebufferHeight = 0;
-        CheckOutstandingInsidePassQueries();
     }
 
     __forceinline void NextSubpass()
@@ -362,21 +362,23 @@ public:
         }
     }
 
-    __forceinline void EndRendering()
+    __forceinline void EndRendering(const char* OperationName)
     {
         VERIFY_EXPR(m_VkCmdBuffer != VK_NULL_HANDLE);
         VERIFY(m_State.DynamicRenderingHash != 0, "Rendering has not begun");
+        CheckOutstandingInsidePassQueries(OperationName);
         vkCmdEndRenderingKHR(m_VkCmdBuffer);
         m_State.DynamicRenderingHash = 0;
-        CheckOutstandingInsidePassQueries();
     }
 
-    __forceinline void EndRenderScope()
+    /// Ends the render pass or dynamic rendering, if any. OperationName is the operation that requires
+    /// this. It is reported if there is an active query that was started inside the scope.
+    __forceinline void EndRenderScope(const char* OperationName)
     {
         if (m_State.RenderPass != VK_NULL_HANDLE)
-            EndRenderPass();
+            EndRenderPass(OperationName);
         else if (m_State.DynamicRenderingHash != 0)
-            EndRendering();
+            EndRendering(OperationName);
     }
 
     __forceinline void EndCommandBuffer()
@@ -537,7 +539,7 @@ public:
     {
         VERIFY_EXPR(m_VkCmdBuffer != VK_NULL_HANDLE);
         // Copy buffer operation must be performed outside of render pass.
-        EndRenderScope();
+        EndRenderScope("vkCmdCopyBuffer");
         FlushBarriers();
         vkCmdCopyBuffer(m_VkCmdBuffer, srcBuffer, dstBuffer, regionCount, pRegions);
     }
@@ -551,7 +553,7 @@ public:
     {
         VERIFY_EXPR(m_VkCmdBuffer != VK_NULL_HANDLE);
         // Copy operations must be performed outside of render pass.
-        EndRenderScope();
+        EndRenderScope("vkCmdCopyImage");
         FlushBarriers();
         vkCmdCopyImage(m_VkCmdBuffer, srcImage, srcImageLayout, dstImage, dstImageLayout, regionCount, pRegions);
     }
@@ -564,7 +566,7 @@ public:
     {
         VERIFY_EXPR(m_VkCmdBuffer != VK_NULL_HANDLE);
         // Copy operations must be performed outside of render pass.
-        EndRenderScope();
+        EndRenderScope("vkCmdCopyBufferToImage");
         FlushBarriers();
         vkCmdCopyBufferToImage(m_VkCmdBuffer, srcBuffer, dstImage, dstImageLayout, regionCount, pRegions);
     }
@@ -577,7 +579,7 @@ public:
     {
         VERIFY_EXPR(m_VkCmdBuffer != VK_NULL_HANDLE);
         // Copy operations must be performed outside of render pass.
-        EndRenderScope();
+        EndRenderScope("vkCmdCopyImageToBuffer");
         FlushBarriers();
         vkCmdCopyImageToBuffer(m_VkCmdBuffer, srcImage, srcImageLayout, dstBuffer, regionCount, pRegions);
     }
@@ -592,7 +594,7 @@ public:
     {
         VERIFY_EXPR(m_VkCmdBuffer != VK_NULL_HANDLE);
         // Blit must be performed outside of render pass.
-        EndRenderScope();
+        EndRenderScope("vkCmdBlitImage");
         FlushBarriers();
         vkCmdBlitImage(m_VkCmdBuffer, srcImage, srcImageLayout, dstImage, dstImageLayout, regionCount, pRegions, filter);
     }
@@ -606,7 +608,7 @@ public:
     {
         VERIFY_EXPR(m_VkCmdBuffer != VK_NULL_HANDLE);
         // Resolve must be performed outside of render pass.
-        EndRenderScope();
+        EndRenderScope("vkCmdResolveImage");
         FlushBarriers();
         vkCmdResolveImage(m_VkCmdBuffer, srcImage, srcImageLayout, dstImage, dstImageLayout, regionCount, pRegions);
     }
@@ -645,16 +647,11 @@ public:
     {
         VERIFY_EXPR(m_VkCmdBuffer != VK_NULL_HANDLE);
         vkCmdEndQuery(m_VkCmdBuffer, queryPool, query);
-        if (IsInRenderScope())
-        {
-            VERIFY((m_State.InsidePassQueries & queryFlag) != 0, "No active inside-pass queries found.");
-            m_State.InsidePassQueries &= ~queryFlag;
-        }
-        else
-        {
-            VERIFY((m_State.OutsidePassQueries & queryFlag) != 0, "No active outside-pass queries found.");
-            m_State.OutsidePassQueries &= ~queryFlag;
-        }
+        VERIFY(((m_State.InsidePassQueries | m_State.OutsidePassQueries) & queryFlag) != 0, "No active queries found.");
+        // The scope the query was started in may have been ended, so the current scope does not
+        // tell which mask contains the query. It can only be in one of them.
+        m_State.InsidePassQueries &= ~queryFlag;
+        m_State.OutsidePassQueries &= ~queryFlag;
     }
 
     __forceinline void WriteTimestamp(VkPipelineStageFlagBits pipelineStage,
@@ -671,7 +668,7 @@ public:
     {
         VERIFY_EXPR(m_VkCmdBuffer != VK_NULL_HANDLE);
         // Query pool reset must be performed outside of render pass (17.2).
-        EndRenderScope();
+        EndRenderScope("vkCmdResetQueryPool");
         FlushBarriers();
         vkCmdResetQueryPool(m_VkCmdBuffer, queryPool, firstQuery, queryCount);
     }
@@ -686,7 +683,7 @@ public:
     {
         VERIFY_EXPR(m_VkCmdBuffer != VK_NULL_HANDLE);
         // Copy query results must be performed outside of render pass.
-        EndRenderScope();
+        EndRenderScope("vkCmdCopyQueryPoolResults");
         FlushBarriers();
         vkCmdCopyQueryPoolResults(m_VkCmdBuffer, queryPool, firstQuery, queryCount,
                                   dstBuffer, dstOffset, stride, flags);
@@ -699,7 +696,7 @@ public:
 #if DILIGENT_USE_VOLK
         VERIFY_EXPR(m_VkCmdBuffer != VK_NULL_HANDLE);
         // Build AS operations must be performed outside of render pass.
-        EndRenderScope();
+        EndRenderScope("vkCmdBuildAccelerationStructuresKHR");
         FlushBarriers();
         vkCmdBuildAccelerationStructuresKHR(m_VkCmdBuffer, infoCount, pInfos, ppBuildRangeInfos);
 #else
@@ -712,7 +709,7 @@ public:
 #if DILIGENT_USE_VOLK
         VERIFY_EXPR(m_VkCmdBuffer != VK_NULL_HANDLE);
         // Copy AS operations must be performed outside of render pass.
-        EndRenderScope();
+        EndRenderScope("vkCmdCopyAccelerationStructureKHR");
         FlushBarriers();
         vkCmdCopyAccelerationStructureKHR(m_VkCmdBuffer, &Info);
 #else
@@ -725,7 +722,7 @@ public:
 #if DILIGENT_USE_VOLK
         VERIFY_EXPR(m_VkCmdBuffer != VK_NULL_HANDLE);
         // Write AS properties operations must be performed outside of render pass.
-        EndRenderScope();
+        EndRenderScope("vkCmdWriteAccelerationStructuresPropertiesKHR");
         FlushBarriers();
         vkCmdWriteAccelerationStructuresPropertiesKHR(m_VkCmdBuffer, 1, &accelerationStructure, queryType, queryPool, firstQuery);
 #else
@@ -744,7 +741,7 @@ public:
 #if DILIGENT_USE_VOLK
         VERIFY_EXPR(m_VkCmdBuffer != VK_NULL_HANDLE);
         VERIFY(m_State.RayTracingPipeline != VK_NULL_HANDLE, "No ray tracing pipeline bound");
-        EndRenderScope();
+        EndRenderScope("vkCmdTraceRaysKHR");
         FlushBarriers();
         vkCmdTraceRaysKHR(m_VkCmdBuffer, &RaygenShaderBindingTable, &MissShaderBindingTable, &HitShaderBindingTable, &CallableShaderBindingTable, width, height, depth);
 #else
@@ -761,7 +758,7 @@ public:
 #if DILIGENT_USE_VOLK
         VERIFY_EXPR(m_VkCmdBuffer != VK_NULL_HANDLE);
         VERIFY(m_State.RayTracingPipeline != VK_NULL_HANDLE, "No ray tracing pipeline bound");
-        EndRenderScope();
+        EndRenderScope("vkCmdTraceRaysIndirectKHR");
         FlushBarriers();
         vkCmdTraceRaysIndirectKHR(m_VkCmdBuffer, &RaygenShaderBindingTable, &MissShaderBindingTable, &HitShaderBindingTable, &CallableShaderBindingTable, indirectDeviceAddress);
 #else
@@ -850,15 +847,15 @@ public:
         size_t        DynamicRenderingHash = 0;
     };
 
-    void CheckOutstandingInsidePassQueries() const
+    void CheckOutstandingInsidePassQueries(const char* OperationName) const
     {
         if (m_State.InsidePassQueries != 0)
         {
-            LOG_ERROR_MESSAGE("Ending render pass while there are outstanding queries that have been started inside the pass, "
-                              "but have not been ended. Vulkan requires that a query must either begin and end inside the same "
-                              "subpass of a render pass instance, or must both begin and end outside of a render pass "
-                              "instance (i.e. contain entire render pass instances). "
-                              "(https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html#VUID-vkCmdEndRenderPass-None-07004)");
+            LOG_ERROR_MESSAGE(OperationName, " ends the render pass while there are outstanding queries that have been started inside the pass, "
+                                             "but have not been ended. Vulkan requires that a query must either begin and end inside the same "
+                                             "subpass of a render pass instance, or must both begin and end outside of a render pass "
+                                             "instance (i.e. contain entire render pass instances). "
+                                             "(https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html#VUID-vkCmdEndRenderPass-None-07004)");
         }
     }
 
