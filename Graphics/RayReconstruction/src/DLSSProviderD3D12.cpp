@@ -26,7 +26,7 @@ public:
         RefCntAutoPtr<IDeviceContextD3D12> Native{Context, IID_DeviceContextD3D12};
         if (!Native) return false;
         auto* Impl = ClassPtrCast<DeviceContextD3D12Impl>(Native.RawPtr());
-        return Impl->GetDevice() == m_Device && !Impl->HasActiveRenderPass();
+        return Impl->GetDevice() == m_Device && !Impl->HasActiveRenderPass() && !Impl->HasActiveQueries();
     }
     bool ValidateTexture(ITexture* Texture) const override
     {

@@ -697,6 +697,26 @@ static void ExecuteTemporalUpscaler(ISuperResolutionFactory* pFactory, const Sup
 
     Attribs.TimeDeltaInSeconds = 0.016f;
     Attribs.ResetHistory       = true;
+
+    // DLSS and FSR flush the context, which is not possible for deferred contexts
+    if ((TemporalInfo.VariantId == VariantId_DLSS || TemporalInfo.VariantId == VariantId_FSRTemporal) && pEnv->GetNumDeferredContexts() > 0)
+    {
+        IDeviceContext* pDeferredCtx = pEnv->GetDeferredContext(0);
+        pDeferredCtx->Begin(0);
+        Attribs.pContext = pDeferredCtx;
+        {
+            TestingEnvironment::ErrorScope ExpectedErrors{"requires an immediate context"};
+            EXPECT_FALSE(pUpscaler->Execute(Attribs));
+        }
+        Attribs.pContext = pContext;
+
+        RefCntAutoPtr<ICommandList> pCmdList;
+        pDeferredCtx->FinishCommandList(&pCmdList);
+        ICommandList* pCmdLists[] = {pCmdList};
+        pContext->ExecuteCommandLists(1, pCmdLists);
+        pDeferredCtx->FinishFrame();
+    }
+
     EXPECT_TRUE(pUpscaler->Execute(Attribs));
 
     // Execute a second frame without reset

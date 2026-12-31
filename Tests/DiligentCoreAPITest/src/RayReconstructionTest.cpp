@@ -310,6 +310,31 @@ TEST(RayReconstructionTest, EvaluateAndReadback)
                 EXPECT_FALSE(RR->Execute(Invalid));
                 Env->SetErrorAllowance(0);
             }
+            for (Uint32 i = 0; i < Env->GetNumImmediateContexts(); ++i)
+            {
+                Invalid.pContext = Env->GetDeviceContext(i);
+                if ((Invalid.pContext->GetDesc().QueueType & COMMAND_QUEUE_TYPE_GRAPHICS) == COMMAND_QUEUE_TYPE_GRAPHICS)
+                    continue;
+                TestingEnvironment::ErrorScope ExpectedErrors{"Invalid ray reconstruction execution attributes"};
+                EXPECT_FALSE(RR->Execute(Invalid)) << Invalid.pContext->GetDesc().Name;
+            }
+            if (Device->GetDeviceInfo().Features.OcclusionQueries)
+            {
+                QueryDesc QDesc;
+                QDesc.Name = "RR active query";
+                QDesc.Type = QUERY_TYPE_OCCLUSION;
+                RefCntAutoPtr<IQuery> ActiveQuery;
+                Device->CreateQuery(QDesc, &ActiveQuery);
+                ASSERT_NE(nullptr, ActiveQuery);
+                Context->BeginQuery(ActiveQuery);
+                {
+                    TestingEnvironment::ErrorScope ExpectedErrors{"Invalid ray reconstruction execution attributes"};
+                    EXPECT_FALSE(RR->Execute(A));
+                }
+                Context->EndQuery(ActiveQuery);
+                // Do not release the query before the commands that use it are executed
+                Context->WaitForIdle();
+            }
         }
 #if SUPER_RESOLUTION_SUPPORTED
         RefCntAutoPtr<ISuperResolutionFactory> SRFactory;

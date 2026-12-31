@@ -357,6 +357,8 @@ public:
 
     size_t GetNumCommandsInCtx() const { return m_State.NumCommands; }
 
+    bool HasActiveQueries() const { return m_ActiveQueriesCounter != 0; }
+
     QueryManagerD3D12& GetQueryManager()
     {
         VERIFY(m_QueryMgr != nullptr || IsDeferred(), "Query manager should never be null for immediate contexts. This might be a bug.");

@@ -384,6 +384,8 @@ public:
 
     size_t GetNumCommandsInCtx() const { return m_State.NumCommands; }
 
+    bool HasActiveQueries() const { return m_ActiveQueriesCounter != 0; }
+
     __forceinline VulkanUtilities::CommandBuffer& GetCommandBuffer()
     {
         EnsureVkCmdBuffer();
