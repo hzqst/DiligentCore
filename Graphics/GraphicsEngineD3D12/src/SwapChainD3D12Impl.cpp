@@ -65,7 +65,20 @@ SwapChainD3D12Impl::SwapChainD3D12Impl(IReferenceCounters*       pRefCounters,
             CreateDXGISwapChain(pCmdQueue->GetD3D12CommandQueue());
         } //
     );
-    InitBuffersAndViews();
+
+    try
+    {
+        InitBuffersAndViews();
+    }
+    catch (...)
+    {
+        // The back buffers are in the release queue and keep the DXGI swap chain alive. Release them now,
+        // otherwise another swap chain can't be created for the same window.
+        m_pBackBufferRTV.clear();
+        m_pDepthBufferDSV.Release();
+        pRenderDeviceD3D12->IdleGPU();
+        throw;
+    }
 }
 
 SwapChainD3D12Impl::~SwapChainD3D12Impl()
@@ -93,12 +106,17 @@ void SwapChainD3D12Impl::InitBuffersAndViews()
 
         RefCntAutoPtr<TextureD3D12Impl> pBackBufferTex;
         m_pRenderDevice.RawPtr<RenderDeviceD3D12Impl>()->CreateTexture(BackBufferDesc, pBackBuffer, RESOURCE_STATE_UNDEFINED, &pBackBufferTex);
+        if (!pBackBufferTex)
+            LOG_ERROR_AND_THROW("Failed to create texture for back buffer ", backbuff);
+
         TextureViewDesc RTVDesc;
         RTVDesc.ViewType = TEXTURE_VIEW_RENDER_TARGET;
         RTVDesc.Format   = m_SwapChainDesc.ColorBufferFormat;
         RefCntAutoPtr<ITextureView> pRTV;
         pBackBufferTex->CreateView(RTVDesc, &pRTV);
         m_pBackBufferRTV[backbuff] = RefCntAutoPtr<ITextureViewD3D12>(pRTV, IID_TextureViewD3D12);
+        if (!m_pBackBufferRTV[backbuff])
+            LOG_ERROR_AND_THROW("Failed to create render target view for back buffer ", backbuff);
     }
 
     if (m_SwapChainDesc.DepthBufferFormat != TEX_FORMAT_UNKNOWN)
@@ -118,8 +136,13 @@ void SwapChainD3D12Impl::InitBuffersAndViews()
         DepthBufferDesc.Name                            = "Main depth buffer";
         RefCntAutoPtr<ITexture> pDepthBufferTex;
         m_pRenderDevice->CreateTexture(DepthBufferDesc, nullptr, static_cast<ITexture**>(&pDepthBufferTex));
+        if (!pDepthBufferTex)
+            LOG_ERROR_AND_THROW("Failed to create the depth buffer texture");
+
         ITextureView* pDSV = pDepthBufferTex->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL);
         m_pDepthBufferDSV  = RefCntAutoPtr<ITextureViewD3D12>(pDSV, IID_TextureViewD3D12);
+        if (!m_pDepthBufferDSV)
+            LOG_ERROR_AND_THROW("Failed to get the depth buffer depth-stencil view");
     }
 }
 
@@ -138,24 +161,32 @@ void SwapChainD3D12Impl::Present(Uint32 SyncInterval)
 
     DeviceContextD3D12Impl* pImmediateCtxD3D12 = pDeviceContext.RawPtr<DeviceContextD3D12Impl>();
 
-    CommandContext&   CmdCtx      = pImmediateCtxD3D12->GetCmdContext();
-    TextureD3D12Impl* pBackBuffer = ClassPtrCast<TextureD3D12Impl>(GetCurrentBackBufferRTV()->GetTexture());
+    // The view is null if the swap chain could not be resized or recreated
+    if (ITextureViewD3D12* pBackBufferRTV = GetCurrentBackBufferRTV())
+    {
+        CommandContext&   CmdCtx      = pImmediateCtxD3D12->GetCmdContext();
+        TextureD3D12Impl* pBackBuffer = ClassPtrCast<TextureD3D12Impl>(pBackBufferRTV->GetTexture());
 
-    // A successful Present call for DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL SwapChains unbinds
-    // backbuffer 0 from all GPU writeable bind points.
-    pImmediateCtxD3D12->UnbindTextureFromFramebuffer(pBackBuffer, false);
+        // A successful Present call for DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL SwapChains unbinds
+        // backbuffer 0 from all GPU writeable bind points.
+        pImmediateCtxD3D12->UnbindTextureFromFramebuffer(pBackBuffer, false);
 
-    CmdCtx.TransitionResource(*pBackBuffer, RESOURCE_STATE_PRESENT);
+        CmdCtx.TransitionResource(*pBackBuffer, RESOURCE_STATE_PRESENT);
 
-    pImmediateCtxD3D12->Flush();
+        pImmediateCtxD3D12->Flush();
 
-    // In contrast to MSDN sample, we wait for the frame as late as possible - right
-    // before presenting.
-    // https://docs.microsoft.com/en-us/windows/uwp/gaming/reduce-latency-with-dxgi-1-3-swap-chains#step-4-wait-before-rendering-each-frame
-    WaitForFrame();
+        // In contrast to MSDN sample, we wait for the frame as late as possible - right
+        // before presenting.
+        // https://docs.microsoft.com/en-us/windows/uwp/gaming/reduce-latency-with-dxgi-1-3-swap-chains#step-4-wait-before-rendering-each-frame
+        WaitForFrame();
 
-    HRESULT hr = PresentInternal(SyncInterval);
-    VERIFY(SUCCEEDED(hr), "Present failed");
+        HRESULT hr = PresentInternal(SyncInterval);
+        VERIFY(SUCCEEDED(hr), "Present failed");
+    }
+    else
+    {
+        pImmediateCtxD3D12->Flush();
+    }
 
     if (m_SwapChainDesc.IsPrimary)
     {
@@ -171,8 +202,9 @@ void SwapChainD3D12Impl::Present(Uint32 SyncInterval)
 void SwapChainD3D12Impl::UpdateSwapChain(bool CreateNew)
 {
     // When switching to full screen mode, WM_SIZE is send to the window
-    // and Resize() is called before the new swap chain is created
-    if (!m_pSwapChain)
+    // and Resize() is called before the new swap chain is created.
+    // If the previous attempt to create the swap chain failed, try again.
+    if (!m_pSwapChain && !m_UpdateFailed)
         return;
 
     RefCntAutoPtr<IDeviceContext> pDeviceContext = m_wpDeviceContext.Lock();
@@ -182,6 +214,7 @@ void SwapChainD3D12Impl::UpdateSwapChain(bool CreateNew)
         RenderDeviceD3D12Impl* pDeviceD3D12 = m_pRenderDevice.RawPtr<RenderDeviceD3D12Impl>();
         pDeviceContext->Flush();
 
+        m_UpdateFailed = false;
         try
         {
             DeviceContextD3D12Impl* pImmediateCtxD3D12 = pDeviceContext.RawPtr<DeviceContextD3D12Impl>();
@@ -206,7 +239,7 @@ void SwapChainD3D12Impl::UpdateSwapChain(bool CreateNew)
             // m_pBackBufferRTV[]
             pDeviceD3D12->IdleGPU();
 
-            if (CreateNew)
+            if (CreateNew || !m_pSwapChain)
             {
                 m_pSwapChain.Release();
                 m_pRenderDevice.RawPtr<RenderDeviceD3D12Impl>()->LockCmdQueueAndRun(
@@ -232,6 +265,10 @@ void SwapChainD3D12Impl::UpdateSwapChain(bool CreateNew)
         }
         catch (const std::runtime_error&)
         {
+            // Do not keep some of the buffers only
+            m_pBackBufferRTV.clear();
+            m_pDepthBufferDSV.Release();
+            m_UpdateFailed = true;
             LOG_ERROR("Failed to resize the swap chain");
         }
     }

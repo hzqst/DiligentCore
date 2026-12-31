@@ -76,6 +76,10 @@ public:
     /// Implementation of ISwapChain::GetCurrentBackBufferRTV() in Vulkan backend.
     virtual ITextureViewVk* DILIGENT_CALL_TYPE GetCurrentBackBufferRTV() override final
     {
+        // There are no buffers if the swap chain could not be resized or recreated
+        if (m_pBackBufferRTV.empty())
+            return nullptr;
+
         VERIFY_EXPR(m_BackBufferIndex < m_SwapChainDesc.BufferCount);
         return m_pBackBufferRTV[m_BackBufferIndex];
     }
@@ -88,8 +92,9 @@ private:
     void     CreateVulkanSwapChain();
     void     InitBuffersAndViews();
     VkResult AcquireNextImage(DeviceContextVkImpl* pDeviceCtxVk);
-    void     RecreateVulkanSwapchain(DeviceContextVkImpl* pImmediateCtxVk);
+    bool     RecreateVulkanSwapchain(DeviceContextVkImpl* pImmediateCtxVk);
     void     ReleaseSwapChainResources(DeviceContextVkImpl* pImmediateCtxVk, bool DestroyVkSwapChain);
+    void     DestroySwapChainAndSurface();
     void     ThrottleFrameSubmission();
 
     const NativeWindow m_Window;

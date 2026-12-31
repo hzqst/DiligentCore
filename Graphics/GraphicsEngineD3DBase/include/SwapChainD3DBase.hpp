@@ -344,7 +344,9 @@ protected:
         if (m_FSDesc.Fullscreen)
         {
             m_FSDesc.Fullscreen = False;
-            m_pSwapChain->SetFullscreenState(FALSE, nullptr);
+            // The swap chain is null if it could not be recreated
+            if (m_pSwapChain)
+                m_pSwapChain->SetFullscreenState(FALSE, nullptr);
         }
     }
 

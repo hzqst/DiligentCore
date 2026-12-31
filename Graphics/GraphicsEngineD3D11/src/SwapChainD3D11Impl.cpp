@@ -82,6 +82,8 @@ void SwapChainD3D11Impl::CreateRTVandDSV()
 
     RefCntAutoPtr<ITexture> pBackBuffer;
     pRenderDeviceD3D11Impl->CreateTexture2DFromD3DResource(pd3dBackBuffer, RESOURCE_STATE_UNDEFINED, &pBackBuffer);
+    if (!pBackBuffer)
+        LOG_ERROR_AND_THROW("Failed to create the back buffer texture");
 
     TextureViewDesc RTVDesc;
     RTVDesc.ViewType = TEXTURE_VIEW_RENDER_TARGET;
@@ -89,6 +91,8 @@ void SwapChainD3D11Impl::CreateRTVandDSV()
     RefCntAutoPtr<ITextureView> pRTV;
     pBackBuffer->CreateView(RTVDesc, &pRTV);
     m_pRenderTargetView = RefCntAutoPtr<ITextureViewD3D11>(pRTV, IID_TextureViewD3D11);
+    if (!m_pRenderTargetView)
+        LOG_ERROR_AND_THROW("Failed to create the back buffer render target view");
 
     if (m_SwapChainDesc.DepthBufferFormat != TEX_FORMAT_UNKNOWN)
     {
@@ -109,8 +113,13 @@ void SwapChainD3D11Impl::CreateRTVandDSV()
 
         RefCntAutoPtr<ITexture> ptex2DDepthBuffer;
         m_pRenderDevice->CreateTexture(DepthBufferDesc, nullptr, &ptex2DDepthBuffer);
+        if (!ptex2DDepthBuffer)
+            LOG_ERROR_AND_THROW("Failed to create the depth buffer texture");
+
         ITextureView* pDSV  = ptex2DDepthBuffer->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL);
         m_pDepthStencilView = RefCntAutoPtr<ITextureViewD3D11>{pDSV, IID_TextureViewD3D11};
+        if (!m_pDepthStencilView)
+            LOG_ERROR_AND_THROW("Failed to get the depth buffer depth-stencil view");
     }
 }
 
@@ -129,9 +138,19 @@ void SwapChainD3D11Impl::Present(Uint32 SyncInterval)
 
     DeviceContextD3D11Impl* pImmediateCtxD3D11 = pDeviceContext.RawPtr<DeviceContextD3D11Impl>();
 
-    // A successful Present call for DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL SwapChains unbinds
-    // backbuffer 0 from all GPU writeable bind points.
-    pImmediateCtxD3D11->UnbindTextureFromFramebuffer(ClassPtrCast<TextureBaseD3D11>(m_pRenderTargetView->GetTexture()), false);
+    // There are no buffers if the swap chain could not be resized or recreated
+    const bool HasBuffers = m_pRenderTargetView != nullptr;
+    if (HasBuffers)
+    {
+        // A successful Present call for DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL SwapChains unbinds
+        // backbuffer 0 from all GPU writeable bind points.
+        pImmediateCtxD3D11->UnbindTextureFromFramebuffer(ClassPtrCast<TextureBaseD3D11>(m_pRenderTargetView->GetTexture()), false);
+    }
+    else
+    {
+        // Nothing will be presented, so submit the commands explicitly
+        pImmediateCtxD3D11->Flush();
+    }
 
     if (m_SwapChainDesc.IsPrimary)
     {
@@ -145,6 +164,9 @@ void SwapChainD3D11Impl::Present(Uint32 SyncInterval)
         // as this can explicitly be done by the user
     }
 
+    if (!HasBuffers)
+        return;
+
     // In contrast to MSDN sample, we wait for the frame as late as possible - right
     // before presenting.
     // https://docs.microsoft.com/en-us/windows/uwp/gaming/reduce-latency-with-dxgi-1-3-swap-chains#step-4-wait-before-rendering-each-frame
@@ -156,8 +178,9 @@ void SwapChainD3D11Impl::Present(Uint32 SyncInterval)
 void SwapChainD3D11Impl::UpdateSwapChain(bool CreateNew)
 {
     // When switching to full screen mode, WM_SIZE is send to the window
-    // and Resize() is called before the new swap chain is created
-    if (!m_pSwapChain)
+    // and Resize() is called before the new swap chain is created.
+    // If the previous attempt to create the swap chain failed, try again.
+    if (!m_pSwapChain && !m_UpdateFailed)
         return;
 
     RefCntAutoPtr<IDeviceContext> pDeviceContext = m_wpDeviceContext.Lock();
@@ -165,21 +188,26 @@ void SwapChainD3D11Impl::UpdateSwapChain(bool CreateNew)
     if (pDeviceContext)
     {
         DeviceContextD3D11Impl* pImmediateCtxD3D11 = pDeviceContext.RawPtr<DeviceContextD3D11Impl>();
-        TextureBaseD3D11*       pCurrentBackBuffer = ClassPtrCast<TextureBaseD3D11>(m_pRenderTargetView->GetTexture());
-        bool                    RenderTargetsReset = pImmediateCtxD3D11->UnbindTextureFromFramebuffer(pCurrentBackBuffer, false);
-        if (RenderTargetsReset)
+        // The view is null if the previous update failed
+        if (m_pRenderTargetView)
         {
-            LOG_INFO_MESSAGE_ONCE("Resizing the swap chain requires back and depth-stencil buffers to be unbound from the device context. "
-                                  "An application should use SetRenderTargets() to restore them.");
+            TextureBaseD3D11* pCurrentBackBuffer = ClassPtrCast<TextureBaseD3D11>(m_pRenderTargetView->GetTexture());
+            bool              RenderTargetsReset = pImmediateCtxD3D11->UnbindTextureFromFramebuffer(pCurrentBackBuffer, false);
+            if (RenderTargetsReset)
+            {
+                LOG_INFO_MESSAGE_ONCE("Resizing the swap chain requires back and depth-stencil buffers to be unbound from the device context. "
+                                      "An application should use SetRenderTargets() to restore them.");
+            }
         }
 
         // Swap chain cannot be resized until all references are released
         m_pRenderTargetView.Release();
         m_pDepthStencilView.Release();
 
+        m_UpdateFailed = false;
         try
         {
-            if (CreateNew)
+            if (CreateNew || !m_pSwapChain)
             {
                 m_pSwapChain.Release();
 
@@ -212,6 +240,10 @@ void SwapChainD3D11Impl::UpdateSwapChain(bool CreateNew)
         }
         catch (const std::runtime_error&)
         {
+            // Do not keep some of the buffers only
+            m_pRenderTargetView.Release();
+            m_pDepthStencilView.Release();
+            m_UpdateFailed = true;
             LOG_ERROR("Failed to resize the swap chain");
         }
     }
