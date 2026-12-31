@@ -1,7 +1,11 @@
 if(PLATFORM_WIN32)
 
-    # Copies engine dlls to the target's output directory
-    function(copy_engine_dlls TARGET_NAME)
+    # Returns the targets of all engine dlls that an application may need at run time:
+    # the backends, the archiver and the NGX module that DLSS uses.
+    #
+    # Example:
+    #   get_engine_dlls(ENGINE_DLLS)
+    function(get_engine_dlls _TARGETS)
         set(ENGINE_DLLS)
         if(TARGET Diligent-NGX-shared)
             list(APPEND ENGINE_DLLS Diligent-NGX-shared)
@@ -27,6 +31,12 @@ if(PLATFORM_WIN32)
         if(TARGET Diligent-Archiver-shared)
             list(APPEND ENGINE_DLLS Diligent-Archiver-shared)
         endif()
+        set(${_TARGETS} ${ENGINE_DLLS} PARENT_SCOPE)
+    endfunction()
+
+    # Copies engine dlls to the target's output directory
+    function(copy_engine_dlls TARGET_NAME)
+        get_engine_dlls(ENGINE_DLLS)
 
         foreach(DLL ${ENGINE_DLLS})
             add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
