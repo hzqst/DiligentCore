@@ -584,6 +584,192 @@ TEST(Common_ThreadPool, RemoveTaskCancelsQueuedTask)
     Waiter.join();
 }
 
+TEST(Common_ThreadPool, CancelQueuedTasks)
+{
+    constexpr Uint32 NumThreads = 2;
+
+    auto pThreadPool = CreateThreadPool(ThreadPoolCreateInfo{NumThreads});
+    ASSERT_NE(pThreadPool, nullptr);
+    EXPECT_EQ(pThreadPool->CancelQueuedTasks(), 0u);
+
+    Threading::Signal Signal;
+
+    std::array<RefCntAutoPtr<WaitTask>, NumThreads> WaitTasks;
+    for (auto& Task : WaitTasks)
+    {
+        Task = MakeNewRCObj<WaitTask>()(Signal);
+        pThreadPool->EnqueueTask(Task);
+    }
+    for (auto& Task : WaitTasks)
+        Task->WaitUntilRunning();
+
+    // These tasks can't start since all threads are waiting for the signal
+    std::atomic<Uint32> NumTasksRun{0};
+
+    std::array<RefCntAutoPtr<IAsyncTask>, 16> QueuedTasks;
+    for (auto& Task : QueuedTasks)
+    {
+        Task = EnqueueAsyncWork(
+            pThreadPool,
+            [&NumTasksRun](Uint32 ThreadId) //
+            {
+                NumTasksRun.fetch_add(1);
+                return ASYNC_TASK_STATUS_COMPLETE;
+            });
+    }
+
+    EXPECT_EQ(pThreadPool->CancelQueuedTasks(), static_cast<Uint32>(QueuedTasks.size()));
+    EXPECT_EQ(pThreadPool->GetQueueSize(), 0u);
+    for (auto& Task : QueuedTasks)
+    {
+        Task->WaitForCompletion();
+        EXPECT_EQ(Task->GetStatus(), ASYNC_TASK_STATUS_CANCELLED);
+    }
+
+    // Running tasks are not affected
+    for (auto& Task : WaitTasks)
+        EXPECT_EQ(Task->GetStatus(), ASYNC_TASK_STATUS_RUNNING);
+    Signal.Trigger(true, 1);
+    for (auto& Task : WaitTasks)
+    {
+        Task->WaitForCompletion();
+        EXPECT_EQ(Task->GetStatus(), ASYNC_TASK_STATUS_COMPLETE);
+    }
+
+    // The pool keeps processing new tasks
+    auto pNewTask = EnqueueAsyncWork(
+        pThreadPool,
+        [](Uint32 ThreadId) //
+        {
+            return ASYNC_TASK_STATUS_COMPLETE;
+        });
+    pThreadPool->StopThreads();
+    EXPECT_EQ(pNewTask->GetStatus(), ASYNC_TASK_STATUS_COMPLETE);
+    EXPECT_EQ(NumTasksRun.load(), 0u);
+}
+
+TEST(Common_ThreadPool, WaitForAllTasksNotifiedAfterCancelQueuedTasks)
+{
+    constexpr size_t NumWaiters = 3;
+
+    // With no worker threads, only CancelQueuedTasks() can make the pool idle
+    auto pThreadPool = CreateThreadPool(ThreadPoolCreateInfo{0});
+    ASSERT_NE(pThreadPool, nullptr);
+    pThreadPool->EnqueueTask(MakeNewRCObj<DummyTask>()());
+
+    std::vector<std::future<void>> Waiters;
+    std::vector<std::thread>       Threads;
+    for (size_t i = 0; i < NumWaiters; ++i)
+    {
+        auto pFinished = std::make_shared<std::promise<void>>();
+        Waiters.emplace_back(pFinished->get_future());
+        Threads.emplace_back(
+            [pThreadPool, pFinished]() //
+            {
+                pThreadPool->WaitForAllTasks();
+                pFinished->set_value();
+            });
+    }
+
+    for (auto& Waiter : Waiters)
+        EXPECT_EQ(Waiter.wait_for(std::chrono::milliseconds{50}), std::future_status::timeout);
+
+    EXPECT_EQ(pThreadPool->CancelQueuedTasks(), 1u);
+
+    for (size_t i = 0; i < NumWaiters; ++i)
+    {
+        if (Waiters[i].wait_for(std::chrono::seconds{5}) == std::future_status::ready)
+        {
+            Threads[i].join();
+        }
+        else
+        {
+            ADD_FAILURE() << "WaitForAllTasks was not notified after CancelQueuedTasks made the pool idle";
+            Threads[i].detach();
+        }
+    }
+}
+
+TEST(Common_ThreadPool, CancelQueuedTasksCancelsRescheduledTask)
+{
+    auto pThreadPool = CreateThreadPool(ThreadPoolCreateInfo{0});
+    ASSERT_NE(pThreadPool, nullptr);
+
+    // Expected behavior: the task is running when the queue is cancelled, so it
+    // must not get back to the queue when it asks to be rescheduled.
+    Uint32 NumRuns = 0;
+    auto   pTask   = EnqueueAsyncWork(
+        pThreadPool,
+        [&NumRuns, pPool = pThreadPool.RawPtr()](Uint32 ThreadId) //
+        {
+            ++NumRuns;
+            pPool->CancelQueuedTasks();
+            return ASYNC_TASK_STATUS_NOT_STARTED;
+        });
+
+    EXPECT_TRUE(pThreadPool->ProcessTask(0, false));
+    EXPECT_EQ(pTask->GetStatus(), ASYNC_TASK_STATUS_CANCELLED);
+    EXPECT_EQ(pThreadPool->GetQueueSize(), 0u);
+    EXPECT_EQ(NumRuns, 1u);
+
+    // The pool is idle, so this must return at once
+    pThreadPool->WaitForAllTasks();
+}
+
+TEST(Common_ThreadPool, CancelQueuedTasksSkipsTaskWithCancelledPrerequisite)
+{
+    // The pool checks a prerequisite after it has taken the dependent task from the queue.
+    // Cancelling the queue at this point is what another thread may do at any time.
+    class CancellingPrerequisite final : public ObjectBase<IAsyncTask>
+    {
+    public:
+        CancellingPrerequisite(IReferenceCounters* pRefCounters, IThreadPool* pPool) :
+            ObjectBase<IAsyncTask>{pRefCounters},
+            m_pPool{pPool}
+        {}
+
+        // clang-format off
+        ASYNC_TASK_STATUS DILIGENT_CALL_TYPE Run(Uint32) override                 { return ASYNC_TASK_STATUS_COMPLETE; }
+        void              DILIGENT_CALL_TYPE Cancel() override                    {}
+        void              DILIGENT_CALL_TYPE SetStatus(ASYNC_TASK_STATUS) override {}
+        ASYNC_TASK_STATUS DILIGENT_CALL_TYPE GetStatus() const override           { return ASYNC_TASK_STATUS_CANCELLED; }
+        void              DILIGENT_CALL_TYPE SetPriority(float) override          {}
+        float             DILIGENT_CALL_TYPE GetPriority() const override         { return 0; }
+        void              DILIGENT_CALL_TYPE WaitForCompletion() const override   {}
+        void              DILIGENT_CALL_TYPE WaitUntilRunning() const override    {}
+        // clang-format on
+
+        bool DILIGENT_CALL_TYPE IsFinished() const override
+        {
+            m_pPool->CancelQueuedTasks();
+            return true;
+        }
+
+    private:
+        IThreadPool* const m_pPool;
+    };
+
+    auto pThreadPool = CreateThreadPool(ThreadPoolCreateInfo{0});
+    ASSERT_NE(pThreadPool, nullptr);
+
+    RefCntAutoPtr<CancellingPrerequisite> pPrerequisite{MakeNewRCObj<CancellingPrerequisite>()(pThreadPool.RawPtr())};
+
+    IAsyncTask* ppPrerequisites[] = {pPrerequisite};
+    bool        TaskRun           = false;
+    auto        pTask             = EnqueueAsyncWork(
+        pThreadPool, ppPrerequisites, 1,
+        [&TaskRun](Uint32 ThreadId) //
+        {
+            TaskRun = true;
+            return ASYNC_TASK_STATUS_COMPLETE;
+        });
+
+    EXPECT_TRUE(pThreadPool->ProcessTask(0, false));
+    EXPECT_FALSE(TaskRun);
+    EXPECT_EQ(pTask->GetStatus(), ASYNC_TASK_STATUS_CANCELLED);
+    EXPECT_EQ(pThreadPool->GetQueueSize(), 0u);
+}
+
 TEST(Common_ThreadPool, WaitForAllTasksNotifiedAfterRemoveTask)
 {
     auto pThreadPool = CreateThreadPool(ThreadPoolCreateInfo{0});

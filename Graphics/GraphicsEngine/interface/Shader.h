@@ -214,7 +214,7 @@ DILIGENT_TYPED_ENUM(SHADER_STATUS, Uint32)
     /// and is ready to be used.
 	SHADER_STATUS_READY,
 
-	/// The shader compilation has failed.
+	/// The shader compilation has failed or was cancelled.
 	SHADER_STATUS_FAILED
 };
 

@@ -243,6 +243,34 @@ DILIGENT_BEGIN_INTERFACE(IThreadPool, IObject)
                                     IAsyncTask* pTask) PURE;
 
 
+    /// Cancels all tasks that have not started yet.
+
+    /// \return    The number of tasks removed from the queue.
+    ///
+    /// All tasks in the queue are removed and marked as
+    /// Diligent::ASYNC_TASK_STATUS_CANCELLED. This unblocks callers waiting in
+    /// IAsyncTask::WaitForCompletion().
+    ///
+    /// Running tasks are not interrupted, and the method does not wait for them.
+    /// A task that a worker thread has already taken from the queue may still run
+    /// after this method returns, but is cancelled instead of being returned to the
+    /// queue if it requests to be rescheduled.
+    ///
+    /// The method releases the cancelled tasks along with the objects they keep alive.
+    /// Destroying an object may wait for another task: a shader waits for its own
+    /// compilation if a cancelled pipeline state task held the last reference to it.
+    ///
+    /// \note       IAsyncTask::SetStatus() is called while the queue is locked, so a custom
+    ///             implementation must not call methods of the thread pool from it.
+    ///
+    /// \note       Shaders and pipeline states whose tasks are cancelled fail permanently.
+    ///             A render state cache may keep returning them instead of compiling them again.
+    ///
+    /// Tasks enqueued after this method returns are processed as usual. To stop the
+    /// pool without processing the queued tasks, call this method before StopThreads().
+    VIRTUAL Uint32 METHOD(CancelQueuedTasks)(THIS) PURE;
+
+
     /// Waits until all tasks in the queue are finished.
 
     /// The method blocks the calling thread until all
@@ -271,7 +299,8 @@ DILIGENT_BEGIN_INTERFACE(IThreadPool, IObject)
     /// This method requests all worker threads to exit and blocks until they
     /// have stopped. Tasks that were already queued are processed before the
     /// threads exit, so this is a graceful drain-and-stop operation rather than
-    /// an immediate cancellation of queued work.
+    /// an immediate cancellation of queued work. To discard the queued tasks,
+    /// call CancelQueuedTasks() first.
     ///
     /// \warning This method must not be called from a worker thread of this
     ///          pool because it joins all worker threads, including the caller.
@@ -345,6 +374,7 @@ DILIGENT_END_INTERFACE
 #    define IThreadPool_ReprioritizeTask(This, ...) CALL_IFACE_METHOD(ThreadPool, ReprioritizeTask, This, __VA_ARGS__)
 #    define IThreadPool_ReprioritizeAllTasks(This)  CALL_IFACE_METHOD(ThreadPool, ReprioritizeAllTasks, This)
 #    define IThreadPool_RemoveTask(This, ...)       CALL_IFACE_METHOD(ThreadPool, RemoveTask, This, __VA_ARGS__)
+#    define IThreadPool_CancelQueuedTasks(This)     CALL_IFACE_METHOD(ThreadPool, CancelQueuedTasks, This)
 #    define IThreadPool_WaitForAllTasks(This)       CALL_IFACE_METHOD(ThreadPool, WaitForAllTasks, This)
 #    define IThreadPool_GetQueueSize(This)          CALL_IFACE_METHOD(ThreadPool, GetQueueSize, This)
 #    define IThreadPool_GetRunningTaskCount(This)   CALL_IFACE_METHOD(ThreadPool, GetRunningTaskCount, This)

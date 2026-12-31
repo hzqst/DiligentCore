@@ -48,6 +48,8 @@ void TestThreadPool()
     IThreadPool_ReprioritizeTask((IThreadPool*)NULL, (IAsyncTask*)NULL);
     IThreadPool_ReprioritizeAllTasks((IThreadPool*)NULL);
     IThreadPool_RemoveTask((IThreadPool*)NULL, (IAsyncTask*)NULL);
+    Uint32 NumCancelled = IThreadPool_CancelQueuedTasks((IThreadPool*)NULL);
+    (void)NumCancelled;
     IThreadPool_WaitForAllTasks((IThreadPool*)NULL);
     Uint32 QueueSize = IThreadPool_GetQueueSize((IThreadPool*)NULL);
     (void)QueueSize;

@@ -209,7 +209,8 @@ SHADER_STATUS SerializedShaderImpl::GetStatus(bool WaitForCompletion)
                 break;
 
             case SHADER_STATUS_COMPILING:
-                OverallStatus = SHADER_STATUS_COMPILING;
+                if (OverallStatus != SHADER_STATUS_FAILED)
+                    OverallStatus = SHADER_STATUS_COMPILING;
                 break;
 
             case SHADER_STATUS_READY:
@@ -217,7 +218,9 @@ SHADER_STATUS SerializedShaderImpl::GetStatus(bool WaitForCompletion)
                 break;
 
             case SHADER_STATUS_FAILED:
-                return SHADER_STATUS_FAILED;
+                // Keep going: when waiting, the shaders for the other devices must be finished as well.
+                OverallStatus = SHADER_STATUS_FAILED;
+                break;
 
             default:
                 UNEXPECTED("Unexpected shader status");
