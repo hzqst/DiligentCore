@@ -30,7 +30,7 @@
 #include <memory>
 #include <vector>
 #include "Instance.hpp"
-#include "IndexWrapper.hpp"
+#include "../../../GraphicsEngine/include/IndexWrapper.hpp"
 
 namespace VulkanUtilities
 {

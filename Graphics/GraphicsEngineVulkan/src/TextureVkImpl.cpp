@@ -844,10 +844,8 @@ VulkanUtilities::ImageViewWrapper TextureVkImpl::CreateImageView(TextureViewDesc
         default: UNEXPECTED("Unexpected view dimension");
     }
 
-    TEXTURE_FORMAT CorrectedViewFormat = ViewDesc.Format;
-    if (m_Desc.BindFlags & BIND_DEPTH_STENCIL)
-        CorrectedViewFormat = GetDefaultTextureViewFormat(CorrectedViewFormat, TEXTURE_VIEW_DEPTH_STENCIL, m_Desc.BindFlags);
-    ImageViewCI.format = TexFormatToVkFormat(CorrectedViewFormat);
+    const TEXTURE_FORMAT CorrectedViewFormat = GetVkImageViewFormat(m_Desc, ViewDesc.Format);
+    ImageViewCI.format                       = TexFormatToVkFormat(CorrectedViewFormat);
     if (ViewDesc.Format == TEX_FORMAT_A8_UNORM)
     {
         auto GetA8Swizzle = [](TEXTURE_COMPONENT_SWIZZLE Component, TEXTURE_COMPONENT_SWIZZLE Swizzle) {

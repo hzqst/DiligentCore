@@ -5,14 +5,21 @@
 #include "RayReconstructionFactoryLoader.h"
 #include "gtest/gtest.h"
 #include "BasicMath.hpp"
+#include "Float16.hpp"
+#include "GraphicsAccessories.hpp"
 #include "LoadEngineDll.h"
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
 #if SUPER_RESOLUTION_SUPPORTED
 #    include "SuperResolutionFactoryLoader.h"
+#endif
+#if VULKAN_SUPPORTED
+#    include "../../../Graphics/GraphicsEngineVulkan/include/VulkanTypeConversions.hpp"
 #endif
 
 using namespace Diligent;
@@ -163,6 +170,20 @@ TEST(RayReconstructionTest, FactoryAndLifetime)
     ASSERT_TRUE(Factory->GetSourceSettings(Query, Settings));
 }
 
+// NGX DLSS-RR (observed with nvngx_dlssd.dll 310.9.16) creates two internal images in the undefined layout when a
+// feature is created, never transitions them from it, and its first barrier on them declares the general layout as
+// the old one. The validation layer reports it on submit. Repro: https://github.com/hzqst/NvD3D12VkRRResourceTransition_BugRepro
+static std::unique_ptr<TestingEnvironment::IgnoredErrorScope> IgnoreNGXLayoutError(IRenderDevice* Device)
+{
+    if (!Device->GetDeviceInfo().IsVulkanDevice())
+        return nullptr;
+    return std::make_unique<TestingEnvironment::IgnoredErrorScope>(std::vector<std::string>{
+        "VUID-vkCmdDraw-None-09600",
+        "[nv.ngx.dlssd.resource]",
+        "to be in layout VK_IMAGE_LAYOUT_GENERAL--instead, current layout is VK_IMAGE_LAYOUT_UNDEFINED",
+    });
+}
+
 TEST(RayReconstructionTest, EvaluateAndReadback)
 {
     GPUTestingEnvironment::ScopedReset       Reset;
@@ -176,18 +197,7 @@ TEST(RayReconstructionTest, EvaluateAndReadback)
     Factory->EnumerateVariants(Count, nullptr);
     if (!Count) GTEST_SKIP() << "NGX Ray Reconstruction unavailable";
 
-    // NGX DLSS-RR (observed with nvngx_dlssd.dll 310.9.16) creates two internal images in the undefined layout when a
-    // feature is created, never transitions them from it, and its first barrier on them declares the general layout as
-    // the old one. The validation layer reports it on submit. Repro: https://github.com/hzqst/NvD3D12VkRRResourceTransition_BugRepro
-    std::unique_ptr<TestingEnvironment::IgnoredErrorScope> IgnoreNGXLayoutError;
-    if (Device->GetDeviceInfo().IsVulkanDevice())
-    {
-        IgnoreNGXLayoutError = std::make_unique<TestingEnvironment::IgnoredErrorScope>(std::vector<std::string>{
-            "VUID-vkCmdDraw-None-09600",
-            "[nv.ngx.dlssd.resource]",
-            "to be in layout VK_IMAGE_LAYOUT_GENERAL--instead, current layout is VK_IMAGE_LAYOUT_UNDEFINED",
-        });
-    }
+    const auto IgnoredErrors = IgnoreNGXLayoutError(Device);
 
     // Exercise native and upscaled output, both roughness representations, and recreation.
     for (auto Quality : {RAY_RECONSTRUCTION_QUALITY_QUALITY, RAY_RECONSTRUCTION_QUALITY_NATIVE})
@@ -401,6 +411,219 @@ TEST(RayReconstructionTest, EvaluateAndReadback)
         RR.Release();
         LoadAndCreateRayReconstructionFactory(Device, &Factory);
         ASSERT_NE(nullptr, Factory);
+    }
+}
+
+namespace
+{
+// Reconstructs a foreground square in front of a background, and returns the RGBA16F output.
+// The depth is the same for all depth formats.
+void ReconstructWithDepthFormat(IRayReconstructionFactory* Factory, TEXTURE_FORMAT DepthFormat, bool SwapDepth, std::vector<Uint16>& Pixels)
+{
+    auto* Env     = GPUTestingEnvironment::GetInstance();
+    auto* Device  = Env->GetDevice();
+    auto* Context = Env->GetDeviceContext();
+
+    RayReconstructionSourceSettingsAttribs Query;
+    Query.OutputWidth  = 1280;
+    Query.OutputHeight = 720;
+    Query.Quality      = RAY_RECONSTRUCTION_QUALITY_QUALITY;
+    RayReconstructionSourceSettings Settings;
+    ASSERT_TRUE(Factory->GetSourceSettings(Query, Settings));
+    RayReconstructionDesc Desc;
+    Desc.InputWidth   = Settings.OptimalInputWidth;
+    Desc.InputHeight  = Settings.OptimalInputHeight;
+    Desc.OutputWidth  = Query.OutputWidth;
+    Desc.OutputHeight = Query.OutputHeight;
+    Desc.Quality      = Query.Quality;
+    Desc.AutoExposure = true;
+    RefCntAutoPtr<IRayReconstruction> RR;
+    Factory->CreateRayReconstruction(Desc, &RR);
+    ASSERT_NE(nullptr, RR);
+
+    const auto MakeTexture = [&](const char* Name, TEXTURE_FORMAT Format, Diligent::BIND_FLAGS BindFlags, Uint32 Components, const auto& GetValue) {
+        TextureDesc T;
+        T.Name      = Name;
+        T.Type      = RESOURCE_DIM_TEX_2D;
+        T.Width     = Desc.InputWidth;
+        T.Height    = Desc.InputHeight;
+        T.Format    = Format;
+        T.BindFlags = BindFlags;
+        std::vector<float> Data;
+        Data.reserve(size_t{T.Width} * T.Height * Components);
+        for (Uint32 y = 0; y < T.Height; ++y)
+        {
+            for (Uint32 x = 0; x < T.Width; ++x)
+            {
+                const bool   IsForeground = x > T.Width / 4 && x < T.Width / 2 && y > T.Height / 4 && y < T.Height / 2;
+                const float4 Value        = GetValue(x, y, IsForeground);
+                Data.insert(Data.end(), Value.Data(), Value.Data() + Components);
+            }
+        }
+        TextureSubResData       Sub{Data.data(), Uint64{T.Width} * Components * sizeof(float)};
+        TextureData             InitData{&Sub, 1};
+        RefCntAutoPtr<ITexture> Texture;
+        Device->CreateTexture(T, &InitData, &Texture);
+        return Texture;
+    };
+    const Diligent::BIND_FLAGS DepthBind = DepthFormat == TEX_FORMAT_R32_FLOAT ? BIND_SHADER_RESOURCE : BIND_SHADER_RESOURCE | BIND_DEPTH_STENCIL;
+
+    auto Color     = MakeTexture("RR radiance", TEX_FORMAT_RGBA32_FLOAT, BIND_SHADER_RESOURCE, 4, [](Uint32 x, Uint32 y, bool IsForeground) {
+        const float Value = ((x * 7 + y * 13) % 11) / 10.f;
+        return IsForeground ? float4{Value, 0.1f, 0.1f, 1.f} : float4{0.1f, Value, Value, 1.f};
+    });
+    auto Albedo    = MakeTexture("RR albedo", TEX_FORMAT_RGBA32_FLOAT, BIND_SHADER_RESOURCE, 4, [](Uint32, Uint32, bool) { return float4{0.5f, 0.5f, 0.5f, 1.f}; });
+    auto Normal    = MakeTexture("RR normals", TEX_FORMAT_RGBA32_FLOAT, BIND_SHADER_RESOURCE, 4, [](Uint32, Uint32, bool) { return float4{0.f, 0.f, -1.f, 0.5f}; });
+    auto Depth     = MakeTexture("RR depth", DepthFormat, DepthBind, 1, [SwapDepth](Uint32, Uint32, bool IsForeground) { return float4{IsForeground != SwapDepth ? 0.25f : 0.875f, 0.f, 0.f, 0.f}; });
+    auto Roughness = MakeTexture("RR roughness", TEX_FORMAT_R32_FLOAT, BIND_SHADER_RESOURCE, 1, [](Uint32, Uint32, bool) { return float4{0.5f, 0.f, 0.f, 0.f}; });
+    auto Motion    = MakeTexture("RR motion", TEX_FORMAT_RG32_FLOAT, BIND_SHADER_RESOURCE, 2, [](Uint32, Uint32, bool IsForeground) { return float4{IsForeground ? 2.f : -2.f, 0.f, 0.f, 0.f}; });
+    ASSERT_TRUE(Color && Albedo && Normal && Depth && Roughness && Motion);
+
+    TextureDesc OutputDesc;
+    OutputDesc.Name      = "RR output";
+    OutputDesc.Type      = RESOURCE_DIM_TEX_2D;
+    OutputDesc.Width     = Desc.OutputWidth;
+    OutputDesc.Height    = Desc.OutputHeight;
+    OutputDesc.Format    = TEX_FORMAT_RGBA16_FLOAT;
+    OutputDesc.BindFlags = BIND_UNORDERED_ACCESS | BIND_SHADER_RESOURCE;
+    RefCntAutoPtr<ITexture> Output, Readback;
+    Device->CreateTexture(OutputDesc, nullptr, &Output);
+    OutputDesc.Name           = "RR readback";
+    OutputDesc.BindFlags      = BIND_NONE;
+    OutputDesc.Usage          = USAGE_STAGING;
+    OutputDesc.CPUAccessFlags = CPU_ACCESS_READ;
+    Device->CreateTexture(OutputDesc, nullptr, &Readback);
+    ASSERT_TRUE(Output && Readback);
+
+    ExecuteRayReconstructionAttribs A;
+    A.pContext            = Context;
+    A.pColorSRV           = Color->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+    A.pDiffuseAlbedoSRV   = Albedo->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+    A.pSpecularAlbedoSRV  = A.pDiffuseAlbedoSRV;
+    A.pNormalsSRV         = Normal->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+    A.pDepthSRV           = Depth->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+    A.pMotionVectorsSRV   = Motion->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+    A.pRoughnessSRV       = Roughness->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+    A.pOutputUAV          = Output->GetDefaultView(TEXTURE_VIEW_UNORDERED_ACCESS);
+    const auto Projection = float4x4::Projection(PI_F / 3, float(Desc.InputWidth) / Desc.InputHeight, 0.1f, 1000.0f, false);
+    std::copy(&Projection.m00, &Projection.m00 + 16, A.ViewToClip);
+
+    constexpr Uint32 NumFrames = 4;
+    for (Uint32 Frame = 0; Frame < NumFrames; ++Frame)
+    {
+        RR->GetJitterOffset(Frame, A.JitterX, A.JitterY);
+        A.ResetHistory = Frame == 0;
+        ASSERT_TRUE(RR->Execute(A));
+        Context->WaitForIdle();
+        Context->FinishFrame();
+    }
+
+    CopyTextureAttribs Copy{Output, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, Readback, RESOURCE_STATE_TRANSITION_MODE_TRANSITION};
+    Context->CopyTexture(Copy);
+    Context->WaitForIdle();
+    MappedTextureSubresource Mapped;
+    Context->MapTextureSubresource(Readback, 0, 0, MAP_READ, MAP_FLAG_DO_NOT_WAIT, nullptr, Mapped);
+    ASSERT_NE(nullptr, Mapped.pData);
+    const size_t RowSize = size_t{Desc.OutputWidth} * 4;
+    Pixels.resize(RowSize * Desc.OutputHeight);
+    for (Uint32 y = 0; y < Desc.OutputHeight; ++y)
+        std::memcpy(&Pixels[y * RowSize], static_cast<const Uint8*>(Mapped.pData) + y * Mapped.Stride, RowSize * sizeof(Uint16));
+    Context->UnmapTextureSubresource(Readback, 0, 0);
+}
+} // namespace
+
+#if VULKAN_SUPPORTED
+// NGX gives the same result even if a depth texture is described with a wrong format and aspect, so check the description itself.
+TEST(RayReconstructionTest, VkDepthViewDescription)
+{
+    struct TestCase
+    {
+        TEXTURE_FORMAT     TextureFormat;
+        TEXTURE_FORMAT     ViewFormat;
+        VkFormat           ExpectedFormat;
+        VkImageAspectFlags ExpectedAspect;
+    };
+    const auto Check = [](const TestCase& Case, Diligent::BIND_FLAGS BindFlags) {
+        TextureDesc Desc;
+        Desc.Format     = Case.TextureFormat;
+        Desc.BindFlags  = BindFlags;
+        const auto Info = GetVkImageViewFormatInfo(Desc, Case.ViewFormat);
+        EXPECT_EQ(Case.ExpectedFormat, Info.Format) << GetTextureFormatAttribs(Case.TextureFormat).Name;
+        EXPECT_EQ(Case.ExpectedAspect, Info.AspectMask) << GetTextureFormatAttribs(Case.TextureFormat).Name;
+    };
+
+    const TestCase DepthCases[] = {
+        {TEX_FORMAT_R32_TYPELESS, TEX_FORMAT_R32_FLOAT, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT},
+        {TEX_FORMAT_D32_FLOAT, TEX_FORMAT_R32_FLOAT, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT},
+        {TEX_FORMAT_D32_FLOAT, TEX_FORMAT_D32_FLOAT, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT},
+        {TEX_FORMAT_R16_TYPELESS, TEX_FORMAT_R16_UNORM, VK_FORMAT_D16_UNORM, VK_IMAGE_ASPECT_DEPTH_BIT},
+        {TEX_FORMAT_D16_UNORM, TEX_FORMAT_R16_UNORM, VK_FORMAT_D16_UNORM, VK_IMAGE_ASPECT_DEPTH_BIT},
+        {TEX_FORMAT_R24G8_TYPELESS, TEX_FORMAT_R24_UNORM_X8_TYPELESS, VK_FORMAT_D24_UNORM_S8_UINT, VK_IMAGE_ASPECT_DEPTH_BIT},
+        {TEX_FORMAT_D24_UNORM_S8_UINT, TEX_FORMAT_R24_UNORM_X8_TYPELESS, VK_FORMAT_D24_UNORM_S8_UINT, VK_IMAGE_ASPECT_DEPTH_BIT},
+        {TEX_FORMAT_R32G8X24_TYPELESS, TEX_FORMAT_R32_FLOAT_X8X24_TYPELESS, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_IMAGE_ASPECT_DEPTH_BIT},
+    };
+    for (const auto& Case : DepthCases)
+        Check(Case, BIND_SHADER_RESOURCE | BIND_DEPTH_STENCIL);
+
+    const TestCase ColorCases[] = {
+        {TEX_FORMAT_R32_FLOAT, TEX_FORMAT_R32_FLOAT, VK_FORMAT_R32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT},
+        {TEX_FORMAT_R32_TYPELESS, TEX_FORMAT_R32_FLOAT, VK_FORMAT_R32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT},
+        {TEX_FORMAT_RGBA8_TYPELESS, TEX_FORMAT_RGBA8_UNORM_SRGB, VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_ASPECT_COLOR_BIT},
+    };
+    for (const auto& Case : ColorCases)
+        Check(Case, BIND_SHADER_RESOURCE);
+}
+#endif
+
+// Checks that depth buffers, including typeless ones, give the same result as a color texture with the same depth.
+TEST(RayReconstructionTest, DepthFormats)
+{
+    GPUTestingEnvironment::ScopedReset       Reset;
+    auto*                                    Device = GPUTestingEnvironment::GetInstance()->GetDevice();
+    RefCntAutoPtr<IRayReconstructionFactory> Factory;
+    LoadAndCreateRayReconstructionFactory(Device, &Factory);
+    ASSERT_NE(nullptr, Factory);
+    Uint32 Count = 0;
+    Factory->EnumerateVariants(Count, nullptr);
+    if (!Count) GTEST_SKIP() << "NGX Ray Reconstruction unavailable";
+
+    const auto IgnoredErrors = IgnoreNGXLayoutError(Device);
+
+    std::vector<Uint16> Reference;
+    ReconstructWithDepthFormat(Factory, TEX_FORMAT_R32_FLOAT, /*SwapDepth = */ false, Reference);
+    ASSERT_FALSE(HasFatalFailure());
+
+    constexpr float MaxDifference = 1e-4f;
+
+    const auto GetMeanDifference = [&Reference](const std::vector<Uint16>& Output) {
+        double Sum = 0;
+        for (size_t i = 0; i < Output.size(); ++i)
+            Sum += std::abs(Float16::HalfBitsToFloat(Output[i]) - Float16::HalfBitsToFloat(Reference[i]));
+        return static_cast<float>(Sum / Output.size());
+    };
+
+    {
+        // Make sure that the output depends on the depth
+        std::vector<Uint16> SwappedDepth;
+        ReconstructWithDepthFormat(Factory, TEX_FORMAT_R32_FLOAT, /*SwapDepth = */ true, SwappedDepth);
+        ASSERT_FALSE(HasFatalFailure());
+        const float Difference = GetMeanDifference(SwappedDepth);
+        LOG_INFO_MESSAGE("Ray reconstruction, TEX_FORMAT_R32_FLOAT swapped: mean difference ", Difference);
+        EXPECT_GT(Difference, MaxDifference * 2.f);
+    }
+
+    for (TEXTURE_FORMAT DepthFormat : {TEX_FORMAT_D32_FLOAT, TEX_FORMAT_R32_TYPELESS})
+    {
+        const char* FormatName = GetTextureFormatAttribs(DepthFormat).Name;
+        SCOPED_TRACE(FormatName);
+
+        std::vector<Uint16> Output;
+        ReconstructWithDepthFormat(Factory, DepthFormat, /*SwapDepth = */ false, Output);
+        ASSERT_FALSE(HasFatalFailure());
+
+        const float Difference = GetMeanDifference(Output);
+        LOG_INFO_MESSAGE("Ray reconstruction, ", FormatName, ": mean difference ", Difference);
+        EXPECT_LE(Difference, MaxDifference);
     }
 }
 

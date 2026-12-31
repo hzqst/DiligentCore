@@ -778,6 +778,232 @@ TEST(SuperResolutionTest, ExecuteNativeResolutionUpscaler)
     ExecuteTemporalUpscaler(pFactory, *NativeIt, SUPER_RESOLUTION_OPTIMIZATION_TYPE_NATIVE);
 }
 
+static float PatternValue(float X, float Y)
+{
+    // Slanted bars about two input pixels wide are aliased in every single input frame.
+    return std::sin(1.45f * X + 0.55f * Y) > 0.f ? 0.8f : 0.2f;
+}
+
+// Upscales a foreground square that moves in front of a background that moves in the opposite direction, so that
+// the result depends on the depth, and returns the last output. The depth is the same for all depth formats.
+static void UpscaleWithDepthFormat(ISuperResolutionFactory* pFactory, const SuperResolutionInfo& Variant, TEXTURE_FORMAT DepthFormat, bool SwapDepth, std::vector<float4>& Output)
+{
+    constexpr Uint32 InputWidth      = 320;
+    constexpr Uint32 InputHeight     = 180;
+    constexpr Uint32 OutputWidth     = 640;
+    constexpr Uint32 OutputHeight    = 360;
+    constexpr Uint32 NumFrames       = 8;
+    constexpr Uint16 ForegroundDepth = 0x4000;
+    constexpr Uint16 BackgroundDepth = 0xE000;
+
+    auto* pEnv     = GPUTestingEnvironment::GetInstance();
+    auto* pDevice  = pEnv->GetDevice();
+    auto* pContext = pEnv->GetDeviceContext();
+
+    auto IgnoredErrors = IgnoreFSRShaderErrors(Variant.VariantId);
+    if (!IgnoredErrors && pDevice->GetDeviceInfo().IsVulkanDevice())
+    {
+        // DLSS does not transition some of its internal images from the undefined layout, as ray reconstruction,
+        // see RayReconstructionTest.
+        IgnoredErrors = std::make_unique<TestingEnvironment::IgnoredErrorScope>(std::vector<std::string>{
+            "VUID-vkCmdDraw-None-09600",
+            "[nv.ngx.dlss.resource]",
+            "to be in layout VK_IMAGE_LAYOUT_GENERAL--instead, current layout is VK_IMAGE_LAYOUT_UNDEFINED",
+        });
+    }
+
+    const bool       IsDepthBuffer = DepthFormat != TEX_FORMAT_R32_FLOAT && DepthFormat != TEX_FORMAT_R16_UNORM;
+    const BIND_FLAGS DepthBind     = IsDepthBuffer ? BIND_SHADER_RESOURCE | BIND_DEPTH_STENCIL : BIND_SHADER_RESOURCE;
+    const bool       Is16Bit       = GetTextureFormatAttribs(DepthFormat).ComponentSize == 2;
+
+    SuperResolutionDesc Desc;
+    Desc.Name             = "Depth format test";
+    Desc.VariantId        = Variant.VariantId;
+    Desc.InputWidth       = InputWidth;
+    Desc.InputHeight      = InputHeight;
+    Desc.OutputWidth      = OutputWidth;
+    Desc.OutputHeight     = OutputHeight;
+    Desc.OutputFormat     = TEX_FORMAT_RGBA32_FLOAT;
+    Desc.ColorFormat      = TEX_FORMAT_RGBA32_FLOAT;
+    Desc.DepthFormat      = GetDefaultTextureViewFormat(DepthFormat, TEXTURE_VIEW_SHADER_RESOURCE, DepthBind);
+    Desc.MotionFormat     = TEX_FORMAT_RG32_FLOAT;
+    Desc.Flags            = SUPER_RESOLUTION_FLAG_AUTO_EXPOSURE;
+    Desc.OptimizationType = SUPER_RESOLUTION_OPTIMIZATION_TYPE_HIGH_PERFORMANCE;
+
+    RefCntAutoPtr<ISuperResolution> pUpscaler;
+    pFactory->CreateSuperResolution(Desc, &pUpscaler);
+    ASSERT_NE(pUpscaler, nullptr);
+
+    auto CreateTexture = [&](const char* Name, Uint32 Width, Uint32 Height, TEXTURE_FORMAT Format, BIND_FLAGS BindFlags, const void* pData, size_t TexelSize) {
+        TextureDesc TexDesc;
+        TexDesc.Name      = Name;
+        TexDesc.Type      = RESOURCE_DIM_TEX_2D;
+        TexDesc.Width     = Width;
+        TexDesc.Height    = Height;
+        TexDesc.Format    = Format;
+        TexDesc.BindFlags = BindFlags;
+        if (BindFlags == BIND_NONE)
+        {
+            TexDesc.Usage          = USAGE_STAGING;
+            TexDesc.CPUAccessFlags = CPU_ACCESS_READ;
+        }
+        TextureSubResData       SubresData{pData, static_cast<Uint64>(Width * TexelSize)};
+        TextureData             InitData{&SubresData, 1};
+        RefCntAutoPtr<ITexture> pTexture;
+        pDevice->CreateTexture(TexDesc, pData != nullptr ? &InitData : nullptr, &pTexture);
+        return pTexture;
+    };
+
+    auto pOutput  = CreateTexture("Depth format test output", OutputWidth, OutputHeight, Desc.OutputFormat, BIND_SHADER_RESOURCE | BIND_UNORDERED_ACCESS, nullptr, 0);
+    auto pStaging = CreateTexture("Depth format test staging", OutputWidth, OutputHeight, Desc.OutputFormat, BIND_NONE, nullptr, 0);
+    ASSERT_TRUE(pOutput && pStaging);
+
+    const float2 Velocity{1.5f, 0.75f};
+    for (Uint32 Frame = 0; Frame < NumFrames; ++Frame)
+    {
+        float2 Jitter;
+        pUpscaler->GetJitterOffset(Frame, Jitter.x, Jitter.y);
+
+        constexpr size_t    NumPixels = size_t{InputWidth} * InputHeight;
+        std::vector<float4> ColorData(NumPixels);
+        std::vector<float2> MotionData(NumPixels);
+        std::vector<float>  DepthData32(NumPixels);
+        std::vector<Uint16> DepthData16(NumPixels);
+        for (Uint32 y = 0; y < InputHeight; ++y)
+        {
+            for (Uint32 x = 0; x < InputWidth; ++x)
+            {
+                const float2 Pos          = float2{x + 0.5f, y + 0.5f} - Jitter;
+                const float2 Offset       = Velocity * static_cast<float>(Frame);
+                const float2 SquarePos    = Pos - Offset;
+                const bool   IsForeground = SquarePos.x > 100.f && SquarePos.x < 200.f && SquarePos.y > 50.f && SquarePos.y < 120.f;
+                const float2 PatternPos   = IsForeground ? SquarePos : Pos + Offset;
+                const float  Value        = PatternValue(PatternPos.x, PatternPos.y);
+                const Uint16 Depth        = IsForeground != SwapDepth ? ForegroundDepth : BackgroundDepth;
+                const size_t Idx          = size_t{y} * InputWidth + x;
+
+                ColorData[Idx] = IsForeground ? float4{Value, 0.1f, 0.1f, 1.f} : float4{0.1f, Value, Value, 1.f};
+                // Motion vectors point from the current to the previous position.
+                MotionData[Idx]  = IsForeground ? Velocity * -1.f : Velocity;
+                DepthData16[Idx] = Depth;
+                DepthData32[Idx] = static_cast<float>(Depth) / 65535.f;
+            }
+        }
+
+        auto pColor  = CreateTexture("Depth format test color", InputWidth, InputHeight, Desc.ColorFormat, BIND_SHADER_RESOURCE, ColorData.data(), sizeof(float4));
+        auto pMotion = CreateTexture("Depth format test motion", InputWidth, InputHeight, Desc.MotionFormat, BIND_SHADER_RESOURCE, MotionData.data(), sizeof(float2));
+        auto pDepth  = Is16Bit ?
+             CreateTexture("Depth format test depth", InputWidth, InputHeight, DepthFormat, DepthBind, DepthData16.data(), sizeof(Uint16)) :
+             CreateTexture("Depth format test depth", InputWidth, InputHeight, DepthFormat, DepthBind, DepthData32.data(), sizeof(float));
+        ASSERT_TRUE(pColor && pMotion && pDepth);
+
+        ExecuteSuperResolutionAttribs Attribs;
+        Attribs.pContext           = pContext;
+        Attribs.pColorTextureSRV   = pColor->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+        Attribs.pDepthTextureSRV   = pDepth->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+        Attribs.pMotionVectorsSRV  = pMotion->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+        Attribs.pOutputTextureView = pOutput->GetDefaultView(TEXTURE_VIEW_UNORDERED_ACCESS);
+        Attribs.JitterX            = Jitter.x;
+        Attribs.JitterY            = Jitter.y;
+        Attribs.CameraNear         = 0.1f;
+        Attribs.CameraFar          = 1000.f;
+        Attribs.CameraFovAngleVert = 1.0472f;
+        Attribs.TimeDeltaInSeconds = 0.016f;
+        Attribs.ResetHistory       = Frame == 0;
+        ASSERT_TRUE(pUpscaler->Execute(Attribs));
+        // The FFX runtime supports a limited number of frames in flight.
+        pContext->WaitForIdle();
+        pContext->FinishFrame();
+    }
+
+    CopyTextureAttribs CopyAttribs{pOutput, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, pStaging, RESOURCE_STATE_TRANSITION_MODE_TRANSITION};
+    pContext->CopyTexture(CopyAttribs);
+    pContext->WaitForIdle();
+
+    MappedTextureSubresource MappedData;
+    pContext->MapTextureSubresource(pStaging, 0, 0, MAP_READ, MAP_FLAG_DO_NOT_WAIT, nullptr, MappedData);
+    ASSERT_NE(MappedData.pData, nullptr);
+    Output.resize(size_t{OutputWidth} * OutputHeight);
+    for (Uint32 y = 0; y < OutputHeight; ++y)
+        std::memcpy(&Output[size_t{y} * OutputWidth], static_cast<const Uint8*>(MappedData.pData) + y * MappedData.Stride, OutputWidth * sizeof(float4));
+    pContext->UnmapTextureSubresource(pStaging, 0, 0);
+}
+
+static float GetMeanDifference(const std::vector<float4>& Lhs, const std::vector<float4>& Rhs)
+{
+    double Sum = 0;
+    for (size_t i = 0; i < Lhs.size(); ++i)
+        Sum += std::abs(Lhs[i].x - Rhs[i].x) + std::abs(Lhs[i].y - Rhs[i].y) + std::abs(Lhs[i].z - Rhs[i].z);
+    return static_cast<float>(Sum / (Lhs.size() * 3));
+}
+
+// Checks that depth buffers, including typeless ones, give the same result as a color texture with the same depth.
+TEST(SuperResolutionTest, TemporalDepthFormats)
+{
+    auto pFactory = GetFactory();
+    ASSERT_NE(pFactory, nullptr);
+
+    Uint32 NumVariants = 0;
+    pFactory->EnumerateVariants(NumVariants, nullptr);
+    std::vector<SuperResolutionInfo> Variants(NumVariants);
+    pFactory->EnumerateVariants(NumVariants, Variants.data());
+    if (FindVariantByType(Variants.data(), NumVariants, SUPER_RESOLUTION_TYPE_TEMPORAL) == nullptr)
+    {
+        GTEST_SKIP() << "Temporal super resolution is not supported by this device";
+    }
+
+    GPUTestingEnvironment::ScopedReset EnvironmentAutoReset;
+
+    constexpr float MaxDifference = 1e-4f;
+
+    struct FormatGroup
+    {
+        TEXTURE_FORMAT              ColorFormat;
+        std::vector<TEXTURE_FORMAT> DepthFormats;
+    };
+    std::vector<FormatGroup> Groups = {{TEX_FORMAT_R32_FLOAT, {TEX_FORMAT_D32_FLOAT, TEX_FORMAT_R32_TYPELESS}}};
+    // In Direct3D, DLSS and FSR get a typeless resource and appear to read 16-bit depth as half floats
+    if (GPUTestingEnvironment::GetInstance()->GetDevice()->GetDeviceInfo().IsVulkanDevice())
+        Groups.push_back({TEX_FORMAT_R16_UNORM, {TEX_FORMAT_D16_UNORM, TEX_FORMAT_R16_TYPELESS}});
+
+    for (const SuperResolutionInfo& Variant : Variants)
+    {
+        if (Variant.Type != SUPER_RESOLUTION_TYPE_TEMPORAL)
+            continue;
+
+        for (const FormatGroup& Group : Groups)
+        {
+            std::vector<float4> Reference;
+            UpscaleWithDepthFormat(pFactory, Variant, Group.ColorFormat, /*SwapDepth = */ false, Reference);
+            ASSERT_FALSE(HasFatalFailure());
+
+            {
+                // Make sure that the output depends on the depth
+                std::vector<float4> SwappedDepth;
+                UpscaleWithDepthFormat(pFactory, Variant, Group.ColorFormat, /*SwapDepth = */ true, SwappedDepth);
+                ASSERT_FALSE(HasFatalFailure());
+                const float Difference = GetMeanDifference(SwappedDepth, Reference);
+                LOG_INFO_MESSAGE(Variant.Name, ", ", GetTextureFormatAttribs(Group.ColorFormat).Name, " swapped: mean difference ", Difference);
+                EXPECT_GT(Difference, MaxDifference * 2.f) << Variant.Name;
+            }
+
+            for (TEXTURE_FORMAT DepthFormat : Group.DepthFormats)
+            {
+                const char* FormatName = GetTextureFormatAttribs(DepthFormat).Name;
+                SCOPED_TRACE(std::string{Variant.Name} + ", " + FormatName);
+
+                std::vector<float4> Output;
+                UpscaleWithDepthFormat(pFactory, Variant, DepthFormat, /*SwapDepth = */ false, Output);
+                ASSERT_FALSE(HasFatalFailure());
+
+                const float Difference = GetMeanDifference(Output, Reference);
+                LOG_INFO_MESSAGE(Variant.Name, ", ", FormatName, ": mean difference ", Difference);
+                EXPECT_LE(Difference, MaxDifference);
+            }
+        }
+    }
+}
+
 struct FSRPatternAttribs
 {
     float2 Velocity;
@@ -787,12 +1013,6 @@ struct FSRPatternAttribs
     // Use a depth-stencil texture rather than a color one.
     bool DepthBuffer = false;
 };
-
-static float PatternValue(float X, float Y)
-{
-    // Slanted bars about two input pixels wide are aliased in every single input frame.
-    return std::sin(1.45f * X + 0.55f * Y) > 0.f ? 0.8f : 0.2f;
-}
 
 // Upscales an analytic pattern that moves by Velocity input pixels per frame, and returns
 // the mean absolute error of the last output with respect to the pattern at the output resolution.

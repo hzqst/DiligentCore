@@ -2289,4 +2289,18 @@ VkImageAspectFlags ComponentTypeToVkAspectMask(COMPONENT_TYPE ComponentType)
     }
 }
 
+TEXTURE_FORMAT GetVkImageViewFormat(const TextureDesc& TexDesc, TEXTURE_FORMAT ViewFormat)
+{
+    return (TexDesc.BindFlags & BIND_DEPTH_STENCIL) != 0 ?
+        GetDefaultTextureViewFormat(ViewFormat, TEXTURE_VIEW_DEPTH_STENCIL, TexDesc.BindFlags) :
+        ViewFormat;
+}
+
+VkImageViewFormatInfo GetVkImageViewFormatInfo(const TextureDesc& TexDesc, TEXTURE_FORMAT ViewFormat)
+{
+    const TEXTURE_FORMAT     Format     = GetVkImageViewFormat(TexDesc, ViewFormat);
+    const VkImageAspectFlags AspectMask = ComponentTypeToVkAspectMask(GetTextureFormatAttribs(Format).ComponentType);
+    return {TexFormatToVkFormat(Format), (AspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0 ? VkImageAspectFlags{VK_IMAGE_ASPECT_DEPTH_BIT} : AspectMask};
+}
+
 } // namespace Diligent
