@@ -352,6 +352,12 @@ public:
         m_SignalSemaphoreValues.push_back(0); // Ignored for binary semaphore
     }
 
+    // Makes the preceding transfer writes to a CPU-readable resource available to the host.
+    // Waiting for a fence does not do this.
+    void TransferToHostBarrier();
+    // Same as above, does nothing if the CPU can't read the buffer.
+    void TransferToHostBarrier(const BufferVkImpl& DstBuffer);
+
     void UpdateBufferRegion(BufferVkImpl*                  pBuffVk,
                             Uint64                         DstOffset,
                             Uint64                         NumBytes,

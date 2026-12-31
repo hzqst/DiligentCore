@@ -66,9 +66,10 @@ LogicalDevice::LogicalDevice(const CreateInfo& CI) :
         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
         VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
-    VkPipelineStageFlags ComputeStages =
-        VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    // Supported by both graphics and compute queues
+    constexpr VkPipelineStageFlags IndirectStages = VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
+
+    VkPipelineStageFlags ComputeStages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
 
     VkAccessFlags GraphicsAccessMask =
         VK_ACCESS_INDEX_READ_BIT |
@@ -122,15 +123,16 @@ LogicalDevice::LogicalDevice(const CreateInfo& CI) :
 
         if (Queue.queueFlags & VK_QUEUE_GRAPHICS_BIT)
         {
-            StageMask |= GraphicsStages | ComputeStages | VK_PIPELINE_STAGE_ALL_TRANSFER;
+            // Note that a graphics queue does not necessarily support compute.
+            StageMask |= GraphicsStages | IndirectStages | VK_PIPELINE_STAGE_ALL_TRANSFER;
             AccessMask |= GraphicsAccessMask | ComputeAccessMask | TransferAccessMask;
         }
-        else if (Queue.queueFlags & VK_QUEUE_COMPUTE_BIT)
+        if (Queue.queueFlags & VK_QUEUE_COMPUTE_BIT)
         {
-            StageMask |= ComputeStages | VK_PIPELINE_STAGE_ALL_TRANSFER;
+            StageMask |= ComputeStages | IndirectStages | VK_PIPELINE_STAGE_ALL_TRANSFER;
             AccessMask |= ComputeAccessMask | TransferAccessMask;
         }
-        else if (Queue.queueFlags & VK_QUEUE_TRANSFER_BIT)
+        if (Queue.queueFlags & VK_QUEUE_TRANSFER_BIT)
         {
             StageMask |= VK_PIPELINE_STAGE_ALL_TRANSFER;
             AccessMask |= TransferAccessMask;

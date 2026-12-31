@@ -27,6 +27,9 @@
 #include "GPUTestingEnvironment.hpp"
 #include "TestingSwapChainBase.hpp"
 
+#include <cstring>
+#include <vector>
+
 #include "gtest/gtest.h"
 
 using namespace Diligent;
@@ -132,6 +135,103 @@ TEST(ResourceStateTest, DiscardSubresource)
     pContext->TransitionResourceState(Barrier);
 
     pContext->Flush();
+}
+
+// Checks that the state transitions at the end of a command list are not lost
+TEST(ResourceStateTest, TransitionAtEndOfCommandList)
+{
+    auto* pEnv     = GPUTestingEnvironment::GetInstance();
+    auto* pDevice  = pEnv->GetDevice();
+    auto* pContext = pEnv->GetDeviceContext();
+    if (pEnv->GetNumDeferredContexts() == 0)
+        GTEST_SKIP() << "Deferred contexts are not supported by this device";
+
+    GPUTestingEnvironment::ScopedReset EnvironmentAutoReset;
+
+    constexpr Uint32 TexSize = 64;
+
+    std::vector<Uint32> Expected(size_t{TexSize} * size_t{TexSize});
+    for (size_t i = 0; i < Expected.size(); ++i)
+        Expected[i] = static_cast<Uint32>(i * 7919u);
+
+    TextureDesc TexDesc;
+    TexDesc.Name      = "TransitionAtEndOfCommandList test texture";
+    TexDesc.Type      = RESOURCE_DIM_TEX_2D;
+    TexDesc.Width     = TexSize;
+    TexDesc.Height    = TexSize;
+    TexDesc.BindFlags = BIND_SHADER_RESOURCE;
+    TexDesc.Format    = TEX_FORMAT_R32_UINT;
+
+    TextureSubResData SubresData{Expected.data(), Uint64{TexSize} * sizeof(Uint32)};
+    TextureData       InitData{&SubresData, 1};
+
+    RefCntAutoPtr<ITexture> pTexture;
+    pDevice->CreateTexture(TexDesc, &InitData, &pTexture);
+    ASSERT_NE(pTexture, nullptr);
+
+    TexDesc.Name           = "TransitionAtEndOfCommandList staging texture";
+    TexDesc.Usage          = USAGE_STAGING;
+    TexDesc.BindFlags      = BIND_NONE;
+    TexDesc.CPUAccessFlags = CPU_ACCESS_READ;
+
+    RefCntAutoPtr<ITexture> pStaging;
+    pDevice->CreateTexture(TexDesc, nullptr, &pStaging);
+    ASSERT_NE(pStaging, nullptr);
+
+    // Put the texture into a state that differs from the one the command list transitions it to.
+    pContext->TransitionResourceState({pTexture, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_SHADER_RESOURCE, STATE_TRANSITION_FLAG_UPDATE_STATE});
+    pContext->Flush();
+
+    IDeviceContext* pDeferredCtx = pEnv->GetDeferredContext(0);
+    pDeferredCtx->Begin(0);
+    pDeferredCtx->TransitionResourceState({pTexture, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_COPY_SOURCE, STATE_TRANSITION_FLAG_UPDATE_STATE});
+
+    RefCntAutoPtr<ICommandList> pCmdList;
+    pDeferredCtx->FinishCommandList(&pCmdList);
+    ASSERT_NE(pCmdList, nullptr);
+
+    ICommandList* ppCmdLists[] = {pCmdList};
+    pContext->ExecuteCommandLists(1, ppCmdLists);
+    pCmdList.Release();
+    pDeferredCtx->FinishFrame();
+
+    // The texture must already be in the copy source state
+    CopyTextureAttribs CopyAttribs{pTexture, RESOURCE_STATE_TRANSITION_MODE_VERIFY, pStaging, RESOURCE_STATE_TRANSITION_MODE_TRANSITION};
+    pContext->CopyTexture(CopyAttribs);
+    pContext->WaitForIdle();
+
+    MappedTextureSubresource Mapped;
+    pContext->MapTextureSubresource(pStaging, 0, 0, MAP_READ, MAP_FLAG_DO_NOT_WAIT, nullptr, Mapped);
+    ASSERT_NE(Mapped.pData, nullptr);
+    for (Uint32 y = 0; y < TexSize; ++y)
+    {
+        const Uint8* pRow = static_cast<const Uint8*>(Mapped.pData) + size_t{y} * static_cast<size_t>(Mapped.Stride);
+        EXPECT_EQ(std::memcmp(&Expected[size_t{y} * size_t{TexSize}], pRow, size_t{TexSize} * sizeof(Uint32)), 0) << "Row " << y;
+    }
+    pContext->UnmapTextureSubresource(pStaging, 0, 0);
+}
+
+TEST(ResourceStateTest, EmptyCommandList)
+{
+    auto* pEnv     = GPUTestingEnvironment::GetInstance();
+    auto* pContext = pEnv->GetDeviceContext();
+    if (pEnv->GetNumDeferredContexts() == 0)
+        GTEST_SKIP() << "Deferred contexts are not supported by this device";
+
+    GPUTestingEnvironment::ScopedReset EnvironmentAutoReset;
+
+    IDeviceContext* pDeferredCtx = pEnv->GetDeferredContext(0);
+    pDeferredCtx->Begin(0);
+
+    RefCntAutoPtr<ICommandList> pCmdList;
+    pDeferredCtx->FinishCommandList(&pCmdList);
+    ASSERT_NE(pCmdList, nullptr);
+
+    ICommandList* ppCmdLists[] = {pCmdList};
+    pContext->ExecuteCommandLists(1, ppCmdLists);
+    pCmdList.Release();
+    pDeferredCtx->FinishFrame();
+    pContext->WaitForIdle();
 }
 
 } // namespace

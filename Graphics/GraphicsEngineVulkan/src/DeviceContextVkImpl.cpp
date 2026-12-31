@@ -2210,6 +2210,17 @@ void DeviceContextVkImpl::EndRenderPass()
     // calls m_CommandBuffer.EndRenderPass()
 }
 
+void DeviceContextVkImpl::TransferToHostBarrier()
+{
+    m_CommandBuffer.MemoryBarrier(VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT);
+}
+
+void DeviceContextVkImpl::TransferToHostBarrier(const BufferVkImpl& DstBuffer)
+{
+    if ((DstBuffer.GetDesc().CPUAccessFlags & CPU_ACCESS_READ) != 0)
+        TransferToHostBarrier();
+}
+
 void DeviceContextVkImpl::UpdateBufferRegion(BufferVkImpl*                  pBuffVk,
                                              Uint64                         DstOffset,
                                              Uint64                         NumBytes,
@@ -2229,6 +2240,7 @@ void DeviceContextVkImpl::UpdateBufferRegion(BufferVkImpl*                  pBuf
     CopyRegion.size      = NumBytes;
     VERIFY(pBuffVk->m_VulkanBuffer != VK_NULL_HANDLE, "Copy destination buffer must not be suballocated");
     m_CommandBuffer.CopyBuffer(vkSrcBuffer, pBuffVk->GetVkBuffer(), 1, &CopyRegion);
+    TransferToHostBarrier(*pBuffVk);
     ++m_State.NumCommands;
 }
 
@@ -2281,6 +2293,7 @@ void DeviceContextVkImpl::CopyBuffer(IBuffer*                       pSrcBuffer,
     VERIFY(pDstBuffVk->m_VulkanBuffer != VK_NULL_HANDLE, "Copy destination buffer must not be suballocated");
     VERIFY_EXPR(GetDynamicBufferOffset(pDstBuffVk) == 0);
     m_CommandBuffer.CopyBuffer(pSrcBuffVk->GetVkBuffer(), pDstBuffVk->GetVkBuffer(), 1, &CopyRegion);
+    TransferToHostBarrier(*pDstBuffVk);
     ++m_State.NumCommands;
 }
 
@@ -2300,6 +2313,15 @@ void DeviceContextVkImpl::MapBuffer(IBuffer* pBuffer, MAP_TYPE MapType, MAP_FLAG
             LOG_WARNING_MESSAGE("Vulkan backend never waits for GPU when mapping staging buffers for reading. "
                                 "Applications must use fences or other synchronization methods to explicitly synchronize "
                                 "access and use MAP_FLAG_DO_NOT_WAIT flag.");
+        }
+
+        if (BuffDesc.Usage == USAGE_STAGING || BuffDesc.Usage == USAGE_UNIFIED)
+        {
+            // Non-coherent memory must be invalidated before the application reads it.
+            if ((pBufferVk->GetMemoryProperties() & MEMORY_PROPERTY_HOST_COHERENT) == 0)
+            {
+                pBufferVk->InvalidateMappedRange(0, BuffDesc.Size);
+            }
         }
 
         pMappedData = pBufferVk->GetCPUAddress();
@@ -2376,13 +2398,7 @@ void DeviceContextVkImpl::UnmapBuffer(IBuffer* pBuffer, MAP_TYPE MapType)
 
     if (MapType == MAP_READ)
     {
-        if (BuffDesc.Usage == USAGE_STAGING || BuffDesc.Usage == USAGE_UNIFIED)
-        {
-            if ((pBufferVk->GetMemoryProperties() & MEMORY_PROPERTY_HOST_COHERENT) == 0)
-            {
-                pBufferVk->InvalidateMappedRange(0, BuffDesc.Size);
-            }
-        }
+        // Nothing to do: the memory was invalidated when the buffer was mapped
     }
     else if (MapType == MAP_WRITE)
     {
@@ -2611,6 +2627,7 @@ void DeviceContextVkImpl::CopyTexture(const CopyTextureAttribs& CopyAttribs)
             DstBufferOffset,
             DstMipLevelAttribs.StorageWidth // GetStagingTextureLocationOffset assumes texels are tightly packed
         );
+        TransferToHostBarrier();
     }
     else
     {
@@ -2972,7 +2989,11 @@ void DeviceContextVkImpl::FinishCommandList(ICommandList** ppCommandList)
     DEV_CHECK_ERR(IsDeferred(), "Only deferred context can record command list");
     DEV_CHECK_ERR(m_pActiveRenderPass == nullptr, "Finishing command list inside an active render pass.");
 
+    // The command list may be empty
+    EnsureVkCmdBuffer();
+
     EndRenderScope();
+    m_CommandBuffer.FlushBarriers();
 
     VkCommandBuffer vkCmdBuff = m_CommandBuffer.GetVkCmdBuffer();
     VkResult        err       = vkEndCommandBuffer(vkCmdBuff);
@@ -4007,6 +4028,7 @@ void DeviceContextVkImpl::WriteBLASCompactedSize(const WriteBLASCompactedSizeAtt
     m_CommandBuffer.ResetQueryPool(m_ASQueryPool, QueryIndex, 1);
     m_CommandBuffer.WriteAccelerationStructuresProperties(pBLASVk->GetVkBLAS(), VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, m_ASQueryPool, QueryIndex);
     m_CommandBuffer.CopyQueryPoolResults(m_ASQueryPool, QueryIndex, 1, pDestBuffVk->GetVkBuffer(), Attribs.DestBufferOffset, sizeof(Uint64), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+    TransferToHostBarrier(*pDestBuffVk);
     ++m_State.NumCommands;
 }
 
@@ -4027,6 +4049,7 @@ void DeviceContextVkImpl::WriteTLASCompactedSize(const WriteTLASCompactedSizeAtt
     m_CommandBuffer.ResetQueryPool(m_ASQueryPool, QueryIndex, 1);
     m_CommandBuffer.WriteAccelerationStructuresProperties(pTLASVk->GetVkTLAS(), VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, m_ASQueryPool, QueryIndex);
     m_CommandBuffer.CopyQueryPoolResults(m_ASQueryPool, QueryIndex, 1, pDestBuffVk->GetVkBuffer(), Attribs.DestBufferOffset, sizeof(Uint64), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+    TransferToHostBarrier(*pDestBuffVk);
     ++m_State.NumCommands;
 }
 
