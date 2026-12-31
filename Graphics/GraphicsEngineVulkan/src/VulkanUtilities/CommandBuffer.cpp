@@ -157,7 +157,7 @@ void CommandBuffer::TransitionImageLayout(VkImage                        Image,
 {
     // Image layout transitions within a render pass execute
     // dependencies between attachments
-    EndRenderScope();
+    EndRenderScope("Image layout transition");
 
     VERIFY_EXPR((SrcStages & m_Barrier.SupportedStagesMask) != 0);
     VERIFY_EXPR((DstStages & m_Barrier.SupportedStagesMask) != 0);
@@ -225,7 +225,7 @@ void CommandBuffer::MemoryBarrier(VkAccessFlags        srcAccessMask,
                                   VkPipelineStageFlags SrcStages,
                                   VkPipelineStageFlags DstStages)
 {
-    EndRenderScope();
+    EndRenderScope("Memory barrier");
 
     VERIFY_EXPR((SrcStages & m_Barrier.SupportedStagesMask) != 0);
     VERIFY_EXPR((DstStages & m_Barrier.SupportedStagesMask) != 0);
@@ -242,7 +242,7 @@ void CommandBuffer::FlushBarriers()
     if (m_Barrier.MemorySrcStages == 0 && m_Barrier.MemoryDstStages == 0 && m_ImageBarriers.empty())
         return;
 
-    EndRenderScope();
+    EndRenderScope("Pipeline barrier");
 
     VERIFY_EXPR(m_VkCmdBuffer != VK_NULL_HANDLE);
 

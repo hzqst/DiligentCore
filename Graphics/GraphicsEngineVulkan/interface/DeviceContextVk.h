@@ -65,6 +65,7 @@ DILIGENT_BEGIN_INTERFACE(IDeviceContextVk, IDeviceContext)
     /// \param [in] pBuffer        - Buffer to transition
     /// \param [in] NewAccessFlags - Access flags to set for the buffer
     /// \remarks The buffer state must be known to the engine.
+    ///          If the current state allows writes, a barrier is added even if the state does not change.
     VIRTUAL void METHOD(BufferMemoryBarrier)(THIS_
                                              IBuffer*      pBuffer,
                                              VkAccessFlags NewAccessFlags) PURE;

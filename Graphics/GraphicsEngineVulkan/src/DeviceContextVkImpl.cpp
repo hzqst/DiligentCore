@@ -1156,7 +1156,7 @@ void DeviceContextVkImpl::PrepareForDispatchCompute()
     EnsureVkCmdBuffer();
 
     // Dispatch commands must be executed outside of render pass
-    EndRenderScope();
+    EndRenderScope("Dispatch command");
 
     ResourceBindInfo& BindInfo = GetBindInfo(PIPELINE_TYPE_COMPUTE);
 
@@ -1336,7 +1336,7 @@ void DeviceContextVkImpl::ClearDepthStencil(ITextureView*                  pView
     else
     {
         // End render pass to clear the buffer with vkCmdClearDepthStencilImage
-        EndRenderScope();
+        EndRenderScope("ClearDepthStencil");
 
         ITexture*      pTexture   = pVkDSV->GetTexture();
         TextureVkImpl* pTextureVk = ClassPtrCast<TextureVkImpl>(pTexture);
@@ -1464,7 +1464,7 @@ void DeviceContextVkImpl::ClearRenderTarget(ITextureView* pView, const void* RGB
         VERIFY(m_pActiveRenderPass == nullptr, "This branch should never execute inside a render pass.");
 
         // End current render pass and clear the image with vkCmdClearColorImage
-        EndRenderScope();
+        EndRenderScope("ClearRenderTarget");
 
         ITexture*      pTexture   = pVkRTV->GetTexture();
         TextureVkImpl* pTextureVk = ClassPtrCast<TextureVkImpl>(pTexture);
@@ -1598,7 +1598,7 @@ void DeviceContextVkImpl::Flush(Uint32               NumCommandLists,
 
         if (m_State.NumCommands != 0)
         {
-            EndRenderScope();
+            EndRenderScope("Flush");
 
 #ifdef DILIGENT_DEVELOPMENT
             DEV_CHECK_ERR(m_DvpDebugGroupCount == 0, "Not all debug groups have been ended");
@@ -1980,7 +1980,7 @@ void DeviceContextVkImpl::CommitRenderPassAndFramebuffer(bool VerifyStates)
     if ((m_CommandBuffer.GetState().Framebuffer != m_vkFramebuffer) ||
         (m_CommandBuffer.GetState().DynamicRenderingHash != DynamicRenderingHash))
     {
-        m_CommandBuffer.EndRenderScope();
+        m_CommandBuffer.EndRenderScope("Change of the render targets");
 
         if ((m_vkFramebuffer != VK_NULL_HANDLE) || (DynamicRenderingHash != 0))
         {
@@ -2148,13 +2148,13 @@ void DeviceContextVkImpl::CommitPendingClearsBeforeTransition(TextureVkImpl& Tex
     }
 }
 
-void DeviceContextVkImpl::EndRenderScope()
+void DeviceContextVkImpl::EndRenderScope(const char* OperationName)
 {
     CommitDynamicRenderPassIfClearsPending();
 
     if (m_CommandBuffer.GetVkCmdBuffer() != VK_NULL_HANDLE)
     {
-        m_CommandBuffer.EndRenderScope();
+        m_CommandBuffer.EndRenderScope(OperationName);
     }
 }
 
@@ -2181,7 +2181,7 @@ void DeviceContextVkImpl::SetRenderTargetsExt(const SetRenderTargetsAttribs& Att
 void DeviceContextVkImpl::ResetRenderTargets()
 {
     TDeviceContextBase::ResetRenderTargets();
-    EndRenderScope();
+    EndRenderScope("EndRenderPass or reset of the render targets");
     m_vkRenderPass  = VK_NULL_HANDLE;
     m_vkFramebuffer = VK_NULL_HANDLE;
     m_DynamicRenderingInfo.reset();
@@ -3038,7 +3038,7 @@ void DeviceContextVkImpl::FinishCommandList(ICommandList** ppCommandList)
     // The command list may be empty
     EnsureVkCmdBuffer();
 
-    EndRenderScope();
+    EndRenderScope("FinishCommandList");
     m_CommandBuffer.FlushBarriers();
 
     VkCommandBuffer vkCmdBuff = m_CommandBuffer.GetVkCmdBuffer();
@@ -3095,17 +3095,35 @@ void DeviceContextVkImpl::WaitForIdle()
 
 void DeviceContextVkImpl::BeginQuery(IQuery* pQuery)
 {
+    DEV_CHECK_ERR(pQuery != nullptr, "Query must not be null");
+
+    QueryVkImpl*     pQueryVkImpl = ClassPtrCast<QueryVkImpl>(pQuery);
+    const QUERY_TYPE QueryType    = pQueryVkImpl->GetDesc().Type;
+    // Different engine types may use the same Vulkan type
+    const uint32_t QueryFlag = 1u << QueryTypeToVkQueryType(QueryType);
+
+    const VulkanUtilities::CommandBuffer::StateCache& CmdBuffState = m_CommandBuffer.GetState();
+    if ((CmdBuffState.InsidePassQueries | CmdBuffState.OutsidePassQueries) & QueryFlag)
+    {
+        // Do not change the state of the query, so that EndQuery() can tell that it has not been begun
+        LOG_ERROR_MESSAGE("Unable to begin query '", pQueryVkImpl->GetDesc().Name, "' of type ", GetQueryTypeString(QueryType),
+                          ": another query that uses the same Vulkan query type is currently active. "
+                          "Overlapping queries do not work in Vulkan. "
+                          "End the first query before beginning another one.");
+        return;
+    }
+
     TDeviceContextBase::BeginQuery(pQuery, 0);
 
     VERIFY(m_pQueryMgr != nullptr || IsDeferred(), "Query manager should never be null for immediate contexts. This might be a bug.");
     DEV_CHECK_ERR(m_pQueryMgr != nullptr, "Query manager is null, which indicates that this deferred context is not in a recording state");
 
-    QueryVkImpl*     pQueryVkImpl = ClassPtrCast<QueryVkImpl>(pQuery);
-    const QUERY_TYPE QueryType    = pQueryVkImpl->GetDesc().Type;
-    VkQueryPool      vkQueryPool  = m_pQueryMgr->GetQueryPool(QueryType);
-    Uint32           Idx          = pQueryVkImpl->GetQueryPoolIndex(0);
+    VkQueryPool vkQueryPool = m_pQueryMgr->GetQueryPool(QueryType);
+    Uint32      Idx         = pQueryVkImpl->GetQueryPoolIndex(0);
 
     VERIFY(vkQueryPool != VK_NULL_HANDLE, "Query pool is not initialized for query type");
+    if (Idx == QueryManagerVk::InvalidIndex)
+        return; // The error has been reported by the query
 
     EnsureVkCmdBuffer();
     if (QueryType == QUERY_TYPE_TIMESTAMP)
@@ -3118,15 +3136,6 @@ void DeviceContextVkImpl::BeginQuery(IQuery* pQuery)
     }
     else
     {
-        const VulkanUtilities::CommandBuffer::StateCache& CmdBuffState = m_CommandBuffer.GetState();
-        if ((CmdBuffState.InsidePassQueries | CmdBuffState.OutsidePassQueries) & (1u << QueryType))
-        {
-            LOG_ERROR_MESSAGE("Another query of type ", GetQueryTypeString(QueryType),
-                              " is currently active. Overlapping queries do not work in Vulkan. "
-                              "End the first query before beginning another one.");
-            return;
-        }
-
         // A query must either begin and end inside the same subpass of a render pass instance, or must
         // both begin and end outside of a render pass instance (i.e. contain entire render pass instances).
 
@@ -3137,23 +3146,35 @@ void DeviceContextVkImpl::BeginQuery(IQuery* pQuery)
                                    // may generate any non-zero result value for the query if the count of
                                    // passing samples is non-zero.
                                    QueryType == QUERY_TYPE_OCCLUSION ? VK_QUERY_CONTROL_PRECISE_BIT : 0,
-                                   1u << QueryType);
+                                   QueryFlag);
     }
 }
 
 void DeviceContextVkImpl::EndQuery(IQuery* pQuery)
 {
+    DEV_CHECK_ERR(pQuery != nullptr, "Query must not be null");
+
+    QueryVkImpl*     pQueryVkImpl = ClassPtrCast<QueryVkImpl>(pQuery);
+    const QUERY_TYPE QueryType    = pQueryVkImpl->GetDesc().Type;
+    if (QueryType != QUERY_TYPE_TIMESTAMP && pQueryVkImpl->GetState() != QueryVkImpl::QueryState::Querying)
+    {
+        // Ending the query would end another active query of the same type instead
+        LOG_ERROR_MESSAGE("Unable to end query '", pQueryVkImpl->GetDesc().Name,
+                          "' that has not been begun or could not be begun.");
+        return;
+    }
+
     TDeviceContextBase::EndQuery(pQuery, 0);
 
     VERIFY(m_pQueryMgr != nullptr || IsDeferred(), "Query manager should never be null for immediate contexts. This might be a bug.");
     DEV_CHECK_ERR(m_pQueryMgr != nullptr, "Query manager is null, which indicates that this deferred context is not in a recording state");
 
-    QueryVkImpl*     pQueryVkImpl = ClassPtrCast<QueryVkImpl>(pQuery);
-    const QUERY_TYPE QueryType    = pQueryVkImpl->GetDesc().Type;
-    VkQueryPool      vkQueryPool  = m_pQueryMgr->GetQueryPool(QueryType);
-    Uint32           Idx          = pQueryVkImpl->GetQueryPoolIndex(QueryType == QUERY_TYPE_DURATION ? 1 : 0);
+    VkQueryPool vkQueryPool = m_pQueryMgr->GetQueryPool(QueryType);
+    Uint32      Idx         = pQueryVkImpl->GetQueryPoolIndex(QueryType == QUERY_TYPE_DURATION ? 1 : 0);
 
     VERIFY(vkQueryPool != VK_NULL_HANDLE, "Query pool is not initialized for query type");
+    if (Idx == QueryManagerVk::InvalidIndex)
+        return; // The error has been reported by the query
 
     EnsureVkCmdBuffer();
     if (QueryType == QUERY_TYPE_TIMESTAMP || QueryType == QUERY_TYPE_DURATION)
@@ -3166,24 +3187,19 @@ void DeviceContextVkImpl::EndQuery(IQuery* pQuery)
 
         // A query must either begin and end inside the same subpass of a render pass instance, or must
         // both begin and end outside of a render pass instance (i.e. contain entire render pass instances).
+        // If a query was started inside a render pass that has been ended since then, the operation that ended
+        // the pass has already been reported by the command buffer.
         const VulkanUtilities::CommandBuffer::StateCache& CmdBuffState = m_CommandBuffer.GetState();
-        VERIFY((CmdBuffState.InsidePassQueries | CmdBuffState.OutsidePassQueries) & (1u << QueryType),
+        const uint32_t                                    QueryFlag    = 1u << QueryTypeToVkQueryType(QueryType);
+        VERIFY((CmdBuffState.InsidePassQueries | CmdBuffState.OutsidePassQueries) & QueryFlag,
                "No query flag is set which indicates there was no matching BeginQuery call or there was an error while beginning the query.");
-        if (CmdBuffState.OutsidePassQueries & (1 << QueryType))
+        if (CmdBuffState.OutsidePassQueries & QueryFlag)
         {
-            EndRenderScope();
-        }
-        else
-        {
-            if (!m_CommandBuffer.IsInRenderScope())
-                LOG_ERROR_MESSAGE("The query was started inside render pass, but is being ended outside of render pass. "
-                                  "Vulkan requires that a query must either begin and end inside the same "
-                                  "subpass of a render pass instance, or must both begin and end outside of a render pass "
-                                  "instance (i.e. contain entire render pass instances).");
+            EndRenderScope("EndQuery");
         }
 
         --m_ActiveQueriesCounter;
-        m_CommandBuffer.EndQuery(vkQueryPool, Idx, 1u << QueryType);
+        m_CommandBuffer.EndQuery(vkQueryPool, Idx, QueryFlag);
     }
 }
 
@@ -3332,8 +3348,9 @@ void DeviceContextVkImpl::BufferMemoryBarrier(IBuffer* pBuffer, VkAccessFlags Ne
         return;
     }
     RESOURCE_STATE NewState = VkAccessFlagsToResourceStates(NewAccessFlags);
-    if ((pBuffVk->GetState() & NewState) != NewState)
+    if (NewState != RESOURCE_STATE_UNKNOWN)
     {
+        // Note that a barrier is required after writes even if the state does not change
         TransitionBufferState(*pBuffVk, RESOURCE_STATE_UNKNOWN, NewState, true);
     }
 }
@@ -3347,7 +3364,7 @@ VkCommandBuffer DeviceContextVkImpl::GetVkCommandBuffer()
     if (m_pActiveRenderPass == nullptr && m_CommandBuffer.GetState().InsidePassQueries == 0)
     {
         const bool HasRenderScope = m_CommandBuffer.IsInRenderScope() || (m_DynamicRenderingInfo && m_DynamicRenderingInfo->HasClears());
-        EndRenderScope();
+        EndRenderScope("GetVkCommandBuffer");
         if (HasRenderScope)
         {
             // Rendering to the same attachments may resume after the native commands. There is no implicit

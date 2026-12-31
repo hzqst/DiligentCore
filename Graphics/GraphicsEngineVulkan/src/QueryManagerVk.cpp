@@ -33,6 +33,7 @@
 
 #include "RenderDeviceVkImpl.hpp"
 #include "GraphicsAccessories.hpp"
+#include "VulkanTypeConversions.hpp"
 #include "VulkanUtilities/CommandBuffer.hpp"
 
 namespace Diligent
@@ -201,46 +202,28 @@ QueryManagerVk::QueryManagerVk(RenderDeviceVkImpl* pRenderDeviceVk,
         QueryPoolCI.pNext = nullptr;
         QueryPoolCI.flags = 0;
 
-        static_assert(QUERY_TYPE_NUM_TYPES == 6, "Not all QUERY_TYPE enum values are handled below");
-        switch (QueryType)
+        QueryPoolCI.queryType = QueryTypeToVkQueryType(QueryType);
+        if (QueryPoolCI.queryType == VK_QUERY_TYPE_PIPELINE_STATISTICS)
         {
-            case QUERY_TYPE_OCCLUSION:
-            case QUERY_TYPE_BINARY_OCCLUSION:
-                QueryPoolCI.queryType = VK_QUERY_TYPE_OCCLUSION;
-                break;
+            QueryPoolCI.pipelineStatistics =
+                VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_VERTICES_BIT |
+                VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_PRIMITIVES_BIT |
+                VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT |
+                VK_QUERY_PIPELINE_STATISTIC_CLIPPING_INVOCATIONS_BIT |
+                VK_QUERY_PIPELINE_STATISTIC_CLIPPING_PRIMITIVES_BIT |
+                VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT |
+                VK_QUERY_PIPELINE_STATISTIC_COMPUTE_SHADER_INVOCATIONS_BIT;
 
-            case QUERY_TYPE_TIMESTAMP:
-            case QUERY_TYPE_DURATION:
-                QueryPoolCI.queryType = VK_QUERY_TYPE_TIMESTAMP;
-                break;
-
-            case QUERY_TYPE_PIPELINE_STATISTICS:
+            if (StageMask & VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT)
             {
-                QueryPoolCI.queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS;
-                QueryPoolCI.pipelineStatistics =
-                    VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_VERTICES_BIT |
-                    VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_PRIMITIVES_BIT |
-                    VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT |
-                    VK_QUERY_PIPELINE_STATISTIC_CLIPPING_INVOCATIONS_BIT |
-                    VK_QUERY_PIPELINE_STATISTIC_CLIPPING_PRIMITIVES_BIT |
-                    VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT |
-                    VK_QUERY_PIPELINE_STATISTIC_COMPUTE_SHADER_INVOCATIONS_BIT;
-
-                if (StageMask & VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT)
-                {
-                    QueryPoolCI.pipelineStatistics |=
-                        VK_QUERY_PIPELINE_STATISTIC_GEOMETRY_SHADER_INVOCATIONS_BIT |
-                        VK_QUERY_PIPELINE_STATISTIC_GEOMETRY_SHADER_PRIMITIVES_BIT;
-                }
-                if (StageMask & VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT)
-                    QueryPoolCI.pipelineStatistics |= VK_QUERY_PIPELINE_STATISTIC_TESSELLATION_CONTROL_SHADER_PATCHES_BIT;
-                if (StageMask & VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT)
-                    QueryPoolCI.pipelineStatistics |= VK_QUERY_PIPELINE_STATISTIC_TESSELLATION_EVALUATION_SHADER_INVOCATIONS_BIT;
+                QueryPoolCI.pipelineStatistics |=
+                    VK_QUERY_PIPELINE_STATISTIC_GEOMETRY_SHADER_INVOCATIONS_BIT |
+                    VK_QUERY_PIPELINE_STATISTIC_GEOMETRY_SHADER_PRIMITIVES_BIT;
             }
-            break;
-
-            default:
-                UNEXPECTED("Unexpected query type");
+            if (StageMask & VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT)
+                QueryPoolCI.pipelineStatistics |= VK_QUERY_PIPELINE_STATISTIC_TESSELLATION_CONTROL_SHADER_PATCHES_BIT;
+            if (StageMask & VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT)
+                QueryPoolCI.pipelineStatistics |= VK_QUERY_PIPELINE_STATISTIC_TESSELLATION_EVALUATION_SHADER_INVOCATIONS_BIT;
         }
 
         QueryPoolCI.queryCount = QueryHeapSizes[QueryType];

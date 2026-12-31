@@ -74,6 +74,8 @@ VkAccessFlags        AccelStructStateFlagsToVkAccessFlags(RESOURCE_STATE StateFl
 VkImageLayout        ResourceStateToVkImageLayout(RESOURCE_STATE StateFlag, bool IsInsideRenderPass = false, bool FragDensityMapInsteadOfShadingRate = false);
 
 RESOURCE_STATE VkAccessFlagsToResourceStates(VkAccessFlags AccessFlags);
+
+VkQueryType    QueryTypeToVkQueryType(QUERY_TYPE Type);
 RESOURCE_STATE VkImageLayoutToResourceState(VkImageLayout Layout);
 
 SURFACE_TRANSFORM             VkSurfaceTransformFlagToSurfaceTransform(VkSurfaceTransformFlagBitsKHR vkTransformFlag);

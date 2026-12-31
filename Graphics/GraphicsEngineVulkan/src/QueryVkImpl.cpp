@@ -366,6 +366,9 @@ bool QueryVkImpl::GetData(void* pData, Uint32 DataSize, bool AutoInvalidate)
     TQueryBase::CheckQueryDataPtr(pData, DataSize);
 
     DEV_CHECK_ERR(m_pQueryMgr != nullptr, "Requesting data from query that has not been ended or has been invalidated");
+    if (m_pQueryMgr == nullptr)
+        return false;
+
     const SoftwareQueueIndex CmdQueueId          = m_pQueryMgr->GetCommandQueueId();
     const Uint64             CompletedFenceValue = m_pDevice->GetCompletedFenceValue(CmdQueueId);
     bool                     DataAvailable       = false;

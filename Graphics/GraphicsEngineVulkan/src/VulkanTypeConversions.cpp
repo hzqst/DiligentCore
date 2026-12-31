@@ -1429,6 +1429,27 @@ RESOURCE_STATE VkAccessFlagsToResourceStates(VkAccessFlags AccessFlags)
     return static_cast<RESOURCE_STATE>(State);
 }
 
+VkQueryType QueryTypeToVkQueryType(QUERY_TYPE Type)
+{
+    static_assert(QUERY_TYPE_NUM_TYPES == 6, "Not all QUERY_TYPE enum values are handled below");
+    switch (Type)
+    {
+        case QUERY_TYPE_OCCLUSION:
+        case QUERY_TYPE_BINARY_OCCLUSION:
+            return VK_QUERY_TYPE_OCCLUSION;
+
+        case QUERY_TYPE_TIMESTAMP:
+        case QUERY_TYPE_DURATION:
+            return VK_QUERY_TYPE_TIMESTAMP;
+
+        case QUERY_TYPE_PIPELINE_STATISTICS:
+            return VK_QUERY_TYPE_PIPELINE_STATISTICS;
+
+        default:
+            UNEXPECTED("Unexpected query type");
+            return VK_QUERY_TYPE_MAX_ENUM;
+    }
+}
 
 
 VkImageLayout ResourceStateToVkImageLayout(RESOURCE_STATE StateFlag, bool IsInsideRenderPass, bool FragDensityMapInsteadOfShadingRate)
