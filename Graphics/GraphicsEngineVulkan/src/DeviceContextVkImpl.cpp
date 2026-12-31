@@ -2315,6 +2315,15 @@ void DeviceContextVkImpl::MapBuffer(IBuffer* pBuffer, MAP_TYPE MapType, MAP_FLAG
                                 "access and use MAP_FLAG_DO_NOT_WAIT flag.");
         }
 
+        if (BuffDesc.Usage == USAGE_STAGING || BuffDesc.Usage == USAGE_UNIFIED)
+        {
+            // Non-coherent memory must be invalidated before the application reads it.
+            if ((pBufferVk->GetMemoryProperties() & MEMORY_PROPERTY_HOST_COHERENT) == 0)
+            {
+                pBufferVk->InvalidateMappedRange(0, BuffDesc.Size);
+            }
+        }
+
         pMappedData = pBufferVk->GetCPUAddress();
     }
     else if (MapType == MAP_WRITE)
@@ -2389,13 +2398,7 @@ void DeviceContextVkImpl::UnmapBuffer(IBuffer* pBuffer, MAP_TYPE MapType)
 
     if (MapType == MAP_READ)
     {
-        if (BuffDesc.Usage == USAGE_STAGING || BuffDesc.Usage == USAGE_UNIFIED)
-        {
-            if ((pBufferVk->GetMemoryProperties() & MEMORY_PROPERTY_HOST_COHERENT) == 0)
-            {
-                pBufferVk->InvalidateMappedRange(0, BuffDesc.Size);
-            }
-        }
+        // Nothing to do: the memory was invalidated when the buffer was mapped
     }
     else if (MapType == MAP_WRITE)
     {
@@ -2986,8 +2989,10 @@ void DeviceContextVkImpl::FinishCommandList(ICommandList** ppCommandList)
     DEV_CHECK_ERR(IsDeferred(), "Only deferred context can record command list");
     DEV_CHECK_ERR(m_pActiveRenderPass == nullptr, "Finishing command list inside an active render pass.");
 
-    EndRenderScope();
+    // The command list may be empty
+    EnsureVkCmdBuffer();
 
+    EndRenderScope();
     m_CommandBuffer.FlushBarriers();
 
     VkCommandBuffer vkCmdBuff = m_CommandBuffer.GetVkCmdBuffer();

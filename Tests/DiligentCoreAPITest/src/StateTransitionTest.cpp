@@ -211,4 +211,27 @@ TEST(ResourceStateTest, TransitionAtEndOfCommandList)
     pContext->UnmapTextureSubresource(pStaging, 0, 0);
 }
 
+TEST(ResourceStateTest, EmptyCommandList)
+{
+    auto* pEnv     = GPUTestingEnvironment::GetInstance();
+    auto* pContext = pEnv->GetDeviceContext();
+    if (pEnv->GetNumDeferredContexts() == 0)
+        GTEST_SKIP() << "Deferred contexts are not supported by this device";
+
+    GPUTestingEnvironment::ScopedReset EnvironmentAutoReset;
+
+    IDeviceContext* pDeferredCtx = pEnv->GetDeferredContext(0);
+    pDeferredCtx->Begin(0);
+
+    RefCntAutoPtr<ICommandList> pCmdList;
+    pDeferredCtx->FinishCommandList(&pCmdList);
+    ASSERT_NE(pCmdList, nullptr);
+
+    ICommandList* ppCmdLists[] = {pCmdList};
+    pContext->ExecuteCommandLists(1, ppCmdLists);
+    pCmdList.Release();
+    pDeferredCtx->FinishFrame();
+    pContext->WaitForIdle();
+}
+
 } // namespace
