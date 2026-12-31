@@ -97,7 +97,6 @@ DeviceContextD3D12Impl::DeviceContextD3D12Impl(IReferenceCounters*      pRefCoun
             GetContextObjectName("SAMPLER     dynamic descriptor allocator", Desc.IsDeferred, Desc.ContextId)
         }
     },
-    m_CmdListAllocator{GetRawAllocator(), sizeof(CommandListD3D12Impl), 64},
     m_NullRTV{pDeviceD3D12Impl->AllocateDescriptors(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1)}
 // clang-format on
 {
@@ -2520,7 +2519,8 @@ void DeviceContextD3D12Impl::FinishCommandList(ICommandList** ppCommandList)
     DEV_CHECK_ERR(IsDeferred(), "Only deferred context can record command list");
     DEV_CHECK_ERR(m_pActiveRenderPass == nullptr, "Finishing command list inside an active render pass.");
 
-    CommandListD3D12Impl* pCmdListD3D12(NEW_RC_OBJ(m_CmdListAllocator, "CommandListD3D12Impl instance", CommandListD3D12Impl)(m_pDevice, this, std::move(m_CurrCmdCtx)));
+    // Command lists may outlive this context, so they must not use memory owned by it.
+    CommandListD3D12Impl* pCmdListD3D12(NEW_RC_OBJ(GetRawAllocator(), "CommandListD3D12Impl instance", CommandListD3D12Impl)(m_pDevice, this, std::move(m_CurrCmdCtx)));
     pCmdListD3D12->QueryInterface(IID_CommandList, ppCommandList);
 
     // We can't request new cmd context because we don't know the command queue type

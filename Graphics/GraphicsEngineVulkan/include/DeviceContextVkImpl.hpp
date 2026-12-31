@@ -593,8 +593,6 @@ private:
     /// Dynamic rendering info.
     std::unique_ptr<VulkanUtilities::RenderingInfoWrapper> m_DynamicRenderingInfo;
 
-    FixedBlockMemoryAllocator m_CmdListAllocator;
-
     // Semaphores are not owned by the command context
     std::vector<RefCntAutoPtr<ManagedSemaphore>>    m_WaitManagedSemaphores;
     std::vector<RefCntAutoPtr<ManagedSemaphore>>    m_SignalManagedSemaphores;

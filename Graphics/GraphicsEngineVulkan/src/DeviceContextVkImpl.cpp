@@ -71,7 +71,6 @@ DeviceContextVkImpl::DeviceContextVkImpl(IReferenceCounters*      pRefCounters,
         pDeviceVkImpl,
         Desc
     },
-    m_CmdListAllocator { GetRawAllocator(), sizeof(CommandListVkImpl), 64 },
     // Upload heap must always be thread-safe as Finish() may be called from another thread
     m_QueueFamilyCmdPools
     {
@@ -3014,7 +3013,8 @@ void DeviceContextVkImpl::FinishCommandList(ICommandList** ppCommandList)
     DEV_CHECK_ERR(err == VK_SUCCESS, "Failed to end command buffer");
     (void)err;
 
-    CommandListVkImpl* pCmdListVk{NEW_RC_OBJ(m_CmdListAllocator, "CommandListVkImpl instance", CommandListVkImpl)(m_pDevice, this, vkCmdBuff, *m_CmdPool)};
+    // Command lists may outlive this context, so they must not use memory owned by it.
+    CommandListVkImpl* pCmdListVk{NEW_RC_OBJ(GetRawAllocator(), "CommandListVkImpl instance", CommandListVkImpl)(m_pDevice, this, vkCmdBuff, *m_CmdPool)};
     pCmdListVk->QueryInterface(IID_CommandList, ppCommandList);
 
     m_CommandBuffer.Reset();

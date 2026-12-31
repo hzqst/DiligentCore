@@ -404,4 +404,110 @@ TEST(DeviceContextTest, DeferredContextWithDifferentQueues)
     }
 }
 
+// Command lists must stay valid after the application has released the deferred context that recorded them.
+class CommandListLifetimeTest : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        GPUTestingEnvironment* pEnv = GPUTestingEnvironment::GetInstance();
+        if (pEnv->GetNumDeferredContexts() == 0)
+            GTEST_SKIP() << "Deferred contexts are not supported by this device";
+
+        m_pDevice  = pEnv->GetDevice();
+        m_pContext = pEnv->GetDeviceContext();
+
+        CreateCopyBuffers(m_pDevice, sizeof(CopyTestData), Uint64{1} << m_pContext->GetDesc().ContextId, &m_pSource, &m_pReadback);
+        ASSERT_NE(m_pSource, nullptr);
+        ASSERT_NE(m_pReadback, nullptr);
+
+        // The test must own the only reference to the context
+        m_pDevice->CreateDeferredContext(&m_pDeferredCtx);
+        ASSERT_NE(m_pDeferredCtx, nullptr);
+        m_wpDeferredCtx = m_pDeferredCtx;
+        m_pDeferredCtx->Begin(m_pContext->GetDesc().ContextId);
+    }
+
+    void TearDown() override
+    {
+        if (m_pDevice != nullptr)
+            GPUTestingEnvironment::GetInstance()->Reset();
+    }
+
+    void FinishCommandList()
+    {
+        m_pDeferredCtx->FinishCommandList(&m_pCmdList);
+        ASSERT_NE(m_pCmdList, nullptr);
+    }
+
+    void ExecuteCommandList()
+    {
+        ICommandList* pCmdList = m_pCmdList;
+        m_pContext->ExecuteCommandLists(1, &pCmdList);
+    }
+
+    bool IsDeferredContextAlive()
+    {
+        return m_wpDeferredCtx.Lock() != nullptr;
+    }
+
+    void CheckResult()
+    {
+        m_pContext->WaitForIdle();
+        CheckReadback(m_pContext, m_pReadback, m_Data);
+    }
+
+    const CopyTestData m_Data = GetCopyTestData(1024);
+
+    IRenderDevice*  m_pDevice  = nullptr;
+    IDeviceContext* m_pContext = nullptr;
+
+    RefCntAutoPtr<IBuffer>        m_pSource;
+    RefCntAutoPtr<IBuffer>        m_pReadback;
+    RefCntAutoPtr<IDeviceContext> m_pDeferredCtx;
+    RefCntWeakPtr<IDeviceContext> m_wpDeferredCtx;
+    RefCntAutoPtr<ICommandList>   m_pCmdList;
+};
+
+TEST_F(CommandListLifetimeTest, ReleaseContextBeforeExecution)
+{
+    RecordCopy(m_pDeferredCtx, m_pSource, m_pReadback, m_Data);
+    FinishCommandList();
+
+    m_pDeferredCtx.Release();
+    ExecuteCommandList();
+    EXPECT_FALSE(IsDeferredContextAlive());
+
+    CheckResult();
+    m_pCmdList.Release();
+}
+
+TEST_F(CommandListLifetimeTest, ReleaseContextAfterExecution)
+{
+    RecordCopy(m_pDeferredCtx, m_pSource, m_pReadback, m_Data);
+    FinishCommandList();
+
+    ExecuteCommandList();
+    m_pDeferredCtx->FinishFrame();
+    m_pDeferredCtx.Release();
+    EXPECT_FALSE(IsDeferredContextAlive());
+
+    m_pCmdList.Release();
+    CheckResult();
+}
+
+TEST_F(CommandListLifetimeTest, ReleaseContextWithoutExecution)
+{
+    if (m_pDevice->GetDeviceInfo().IsVulkanDevice())
+        GTEST_SKIP() << "All command lists must be executed in Vulkan";
+
+    m_pDeferredCtx->CopyBuffer(m_pSource, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
+                               m_pReadback, 0, sizeof(CopyTestData), RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    FinishCommandList();
+
+    m_pDeferredCtx.Release();
+    m_pCmdList.Release();
+    EXPECT_FALSE(IsDeferredContextAlive());
+}
+
 } // namespace
