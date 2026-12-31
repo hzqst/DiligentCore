@@ -501,8 +501,6 @@ private:
     // The allocations in heaps are discarded at the end of the frame.
     DynamicSuballocationsManager m_DynamicGPUDescriptorAllocator[2];
 
-    FixedBlockMemoryAllocator m_CmdListAllocator;
-
     std::vector<std::pair<Uint64, RefCntAutoPtr<IFence>>> m_SignalFences;
     std::vector<std::pair<Uint64, RefCntAutoPtr<IFence>>> m_WaitFences;
 

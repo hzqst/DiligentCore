@@ -508,8 +508,6 @@ private:
     const D3D11_VALIDATION_FLAGS m_D3D11ValidationFlags;
 #endif
 
-    FixedBlockMemoryAllocator m_CmdListAllocator;
-
     DisjointQueryPool                                        m_DisjointQueryPool;
     std::shared_ptr<DisjointQueryPool::DisjointQueryWrapper> m_ActiveDisjointQuery;
 

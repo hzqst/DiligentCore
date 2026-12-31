@@ -58,11 +58,10 @@ DeviceContextD3D11Impl::DeviceContextD3D11Impl(IReferenceCounters*      pRefCoun
         pDevice,
         Desc
     },
-    m_pd3d11DeviceContext {pd3d11DeviceContext},
+    m_pd3d11DeviceContext {pd3d11DeviceContext}
 #ifdef DILIGENT_DEVELOPMENT
-    m_D3D11ValidationFlags{pDevice->GetProperties().D3D11ValidationFlags},
+  , m_D3D11ValidationFlags{pDevice->GetProperties().D3D11ValidationFlags}
 #endif
-    m_CmdListAllocator    {GetRawAllocator(), sizeof(CommandListD3D11Impl), 64}
 // clang-format on
 {
     if (!IsDeferred())
@@ -1981,7 +1980,8 @@ void DeviceContextD3D11Impl::FinishCommandList(ICommandList** ppCommandList)
                //   ID3D11DeviceContext::ClearState() was called.
         &pd3d11CmdList);
 
-    CommandListD3D11Impl* pCmdListD3D11(NEW_RC_OBJ(m_CmdListAllocator, "CommandListD3D11Impl instance", CommandListD3D11Impl)(m_pDevice, this, pd3d11CmdList));
+    // Command lists may outlive this context, so they must not use memory owned by it.
+    CommandListD3D11Impl* pCmdListD3D11(NEW_RC_OBJ(GetRawAllocator(), "CommandListD3D11Impl instance", CommandListD3D11Impl)(m_pDevice, this, pd3d11CmdList));
     pCmdListD3D11->QueryInterface(IID_CommandList, ppCommandList);
 
     // Device context is now in default state
