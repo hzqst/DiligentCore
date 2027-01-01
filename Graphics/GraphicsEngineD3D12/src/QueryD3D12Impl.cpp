@@ -52,7 +52,8 @@ bool QueryD3D12Impl::AllocateQueries()
 {
     DiscardQueries();
     VERIFY_EXPR(m_pContext != nullptr);
-    m_pQueryMgr = &m_pContext->GetQueryManager();
+    m_pQueryMgr   = &m_pContext->GetQueryManager();
+    m_pQueryBatch = m_pContext->GetQueryBatch();
     for (Uint32 i = 0; i < (m_Desc.Type == QUERY_TYPE_DURATION ? Uint32{2} : Uint32{1}); ++i)
     {
         m_QueryHeapIndex[i] = m_pQueryMgr->AllocateQuery(m_Desc.Type);
@@ -79,11 +80,15 @@ void QueryD3D12Impl::DiscardQueries()
         if (HeapIdx != QueryManagerD3D12::InvalidIndex)
         {
             VERIFY_EXPR(m_pQueryMgr != nullptr);
-            m_pQueryMgr->ReleaseQuery(m_Desc.Type, HeapIdx);
+            if (m_pQueryBatch)
+                m_pQueryBatch->DiscardQuery(m_Desc.Type, HeapIdx);
+            else
+                m_pQueryMgr->DiscardQuery(m_Desc.Type, HeapIdx);
             HeapIdx = QueryManagerD3D12::InvalidIndex;
         }
     }
-    m_pQueryMgr          = nullptr;
+    m_pQueryMgr = nullptr;
+    m_pQueryBatch.reset();
     m_QueryEndFenceValue = ~Uint64{0};
 }
 
@@ -115,6 +120,9 @@ bool QueryD3D12Impl::OnEndQuery(DeviceContextD3D12Impl* pContext)
         LOG_ERROR_MESSAGE("Query '", m_Desc.Name, "' is invalid: D3D12 query allocation failed");
         return false;
     }
+
+    // A duration query may be ended in another command list than it was begun in
+    m_pQueryBatch = m_pContext->GetQueryBatch();
 
     VERIFY_EXPR(m_pQueryMgr != nullptr);
     SoftwareQueueIndex CmdQueueId = m_pQueryMgr->GetCommandQueueId();

@@ -29,10 +29,10 @@
 
 #include <mutex>
 #include <array>
-#include <utility>
 #include <vector>
 
 #include "Query.h"
+#include "QueryBatch.hpp"
 #include "VulkanUtilities/LogicalDevice.hpp"
 #include "VulkanUtilities/PhysicalDevice.hpp"
 #include "VulkanUtilities/ObjectWrappers.hpp"
@@ -166,41 +166,10 @@ private:
     Uint32 m_TimestampValidBits = 0;
 };
 
-/// Keeps queries that are used by one command buffer and have been discarded before it was submitted.
-
-/// The fence value of the command buffer is not known until it is submitted, which may be much later
-/// if it was recorded by a deferred context. The batch is shared by the context or the command list that
-/// owns the command buffer and by the queries.
-class QueryBatchVk
+class QueryBatchVk final : public QueryBatch<QueryManagerVk>
 {
 public:
-    explicit QueryBatchVk(QueryManagerVk& QueryMgr) noexcept :
-        m_QueryMgr{QueryMgr}
-    {}
-    ~QueryBatchVk();
-
-    // clang-format off
-    QueryBatchVk           (const QueryBatchVk&)  = delete;
-    QueryBatchVk           (      QueryBatchVk&&) = delete;
-    QueryBatchVk& operator=(const QueryBatchVk&)  = delete;
-    QueryBatchVk& operator=(      QueryBatchVk&&) = delete;
-    // clang-format on
-
-    void DiscardQuery(QUERY_TYPE Type, Uint32 Index);
-
-    /// Must be called after the command buffer has been submitted.
-    void OnSubmitted(Uint64 FenceValue);
-
-private:
-    void ReturnDiscardedQueries(Uint64 FenceValue);
-
-    QueryManagerVk& m_QueryMgr;
-
-    std::mutex m_Mtx;
-    bool       m_IsSubmitted = false;
-    Uint64     m_FenceValue  = 0;
-
-    std::vector<std::pair<QUERY_TYPE, Uint32>> m_DiscardedQueries;
+    using QueryBatch<QueryManagerVk>::QueryBatch;
 };
 
 } // namespace Diligent

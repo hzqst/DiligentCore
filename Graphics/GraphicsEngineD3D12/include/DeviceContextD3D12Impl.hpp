@@ -366,6 +366,10 @@ public:
         return *m_QueryMgr;
     }
 
+    /// Returns the batch of the command list that is being recorded by a deferred context, or null for
+    /// immediate contexts.
+    const std::shared_ptr<QueryBatchD3D12>& GetQueryBatch() const { return m_pQueryBatch; }
+
 #ifdef DILIGENT_DEVELOPMENT
     void DvpVerifyDynamicAllocation(const BufferD3D12Impl* pBuffer) const;
 #endif
@@ -542,6 +546,9 @@ private:
     std::vector<D3D12_RENDER_PASS_ENDING_ACCESS_RESOLVE_SUBRESOURCE_PARAMETERS> m_AttachmentResolveInfo;
 
     QueryManagerD3D12* m_QueryMgr = nullptr;
+
+    // Only used by deferred contexts
+    std::shared_ptr<QueryBatchD3D12> m_pQueryBatch;
 
     // Null render targets require a null RTV. NULL descriptor causes an error.
     DescriptorHeapAllocation m_NullRTV;

@@ -5,6 +5,7 @@ project(Diligent-GraphicsEngineNextGenBase CXX)
 set(INCLUDE
     include/DeviceContextNextGenBase.hpp
     include/DynamicHeap.hpp
+    include/QueryBatch.hpp
     include/RenderDeviceNextGenBase.hpp
 )
 

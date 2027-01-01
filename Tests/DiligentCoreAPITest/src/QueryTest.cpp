@@ -591,8 +591,6 @@ TEST_F(QueryTest, ReleaseBeforeCommandListExecution)
         GTEST_SKIP() << "Deferred contexts are not supported by this device";
     if (DeviceInfo.IsMetalDevice())
         GTEST_SKIP() << "Queries are not supported in deferred contexts on Metal";
-    if (DeviceInfo.Type == RENDER_DEVICE_TYPE_D3D12)
-        GTEST_SKIP() << "Known issue: in D3D12, the native query is reused before the command list is executed";
 
     GPUTestingEnvironment::ScopedReset EnvironmentAutoReset;
 

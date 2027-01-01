@@ -260,7 +260,8 @@ void DeviceContextD3D12Impl::Begin(Uint32 ImmediateContextId)
     const COMMAND_QUEUE_TYPE      QueueType        = D3D12CommandListTypeToCmdQueueType(d3d12CmdListType);
     TDeviceContextBase::Begin(DeviceContextIndex{ImmediateContextId}, QueueType);
     RequestCommandContext();
-    m_QueryMgr = &m_pDevice->GetQueryMgr(CommandQueueId);
+    m_QueryMgr    = &m_pDevice->GetQueryMgr(CommandQueueId);
+    m_pQueryBatch = std::make_shared<QueryBatchD3D12>(*m_QueryMgr);
 }
 
 void DeviceContextD3D12Impl::SetPipelineState(IPipelineState* pPipelineState)
@@ -1035,6 +1036,7 @@ void DeviceContextD3D12Impl::Flush(bool                 RequestNewCmdCtx,
     // TODO: use small_vector
     std::vector<RenderDeviceD3D12Impl::PooledCommandContext> Contexts;
     Contexts.reserve(size_t{NumCommandLists} + 1);
+    std::vector<std::shared_ptr<QueryBatchD3D12>> QueryBatches(NumCommandLists);
 
     // First, execute current context
     if (m_CurrCmdCtx)
@@ -1052,7 +1054,7 @@ void DeviceContextD3D12Impl::Flush(bool                 RequestNewCmdCtx,
         CommandListD3D12Impl* const pCmdListD3D12 = ClassPtrCast<CommandListD3D12Impl>(ppCommandLists[i]);
 
         RefCntAutoPtr<DeviceContextD3D12Impl> pDeferredCtx;
-        Contexts.emplace_back(pCmdListD3D12->Close(pDeferredCtx));
+        Contexts.emplace_back(pCmdListD3D12->Close(pDeferredCtx, QueryBatches[i]));
         VERIFY(Contexts.back() && pDeferredCtx, "Trying to execute empty command buffer");
         // Set the bit in the deferred context cmd queue mask corresponding to the cmd queue of this context
         pDeferredCtx->UpdateSubmittedBuffersCmdQueueMask(GetCommandQueueId());
@@ -1060,7 +1062,14 @@ void DeviceContextD3D12Impl::Flush(bool                 RequestNewCmdCtx,
 
     if (!Contexts.empty())
     {
-        m_pDevice->CloseAndExecuteCommandContexts(GetCommandQueueId(), static_cast<Uint32>(Contexts.size()), Contexts.data(), true, &m_SignalFences, &m_WaitFences);
+        const Uint64 SubmittedFenceValue = m_pDevice->CloseAndExecuteCommandContexts(GetCommandQueueId(), static_cast<Uint32>(Contexts.size()), Contexts.data(), true, &m_SignalFences, &m_WaitFences);
+
+        // Queries that have been discarded before the command lists were executed can now be reused
+        for (const std::shared_ptr<QueryBatchD3D12>& pQueryBatch : QueryBatches)
+        {
+            if (pQueryBatch)
+                pQueryBatch->OnSubmitted(SubmittedFenceValue);
+        }
 
 #ifdef DILIGENT_DEBUG
         for (const RenderDeviceD3D12Impl::PooledCommandContext& Ctx : Contexts)
@@ -2520,7 +2529,7 @@ void DeviceContextD3D12Impl::FinishCommandList(ICommandList** ppCommandList)
     DEV_CHECK_ERR(m_pActiveRenderPass == nullptr, "Finishing command list inside an active render pass.");
 
     // Command lists may outlive this context, so they must not use memory owned by it.
-    CommandListD3D12Impl* pCmdListD3D12(NEW_RC_OBJ(GetRawAllocator(), "CommandListD3D12Impl instance", CommandListD3D12Impl)(m_pDevice, this, std::move(m_CurrCmdCtx)));
+    CommandListD3D12Impl* pCmdListD3D12(NEW_RC_OBJ(GetRawAllocator(), "CommandListD3D12Impl instance", CommandListD3D12Impl)(m_pDevice, this, std::move(m_CurrCmdCtx), std::move(m_pQueryBatch)));
     pCmdListD3D12->QueryInterface(IID_CommandList, ppCommandList);
 
     // We can't request new cmd context because we don't know the command queue type
@@ -2528,6 +2537,7 @@ void DeviceContextD3D12Impl::FinishCommandList(ICommandList** ppCommandList)
     Flush(RequestNewCmdCtx);
 
     m_QueryMgr = nullptr;
+    m_pQueryBatch.reset();
     InvalidateState();
 
     TDeviceContextBase::FinishCommandList();

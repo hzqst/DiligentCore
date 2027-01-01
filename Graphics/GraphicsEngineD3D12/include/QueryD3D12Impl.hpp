@@ -31,6 +31,7 @@
 /// Declaration of Diligent::QueryD3D12Impl class
 
 #include <array>
+#include <memory>
 
 #include "EngineD3D12ImplTraits.hpp"
 #include "QueryBase.hpp"
@@ -83,6 +84,9 @@ private:
     Uint64 m_QueryEndFenceValue = ~Uint64{0};
 
     QueryManagerD3D12* m_pQueryMgr = nullptr;
+
+    // The batch of the last command list that uses the query. Null if the query is used by an immediate context.
+    std::shared_ptr<QueryBatchD3D12> m_pQueryBatch;
 };
 
 } // namespace Diligent

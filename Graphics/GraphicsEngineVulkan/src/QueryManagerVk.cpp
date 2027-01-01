@@ -296,35 +296,4 @@ Uint32 QueryManagerVk::ResetStaleQueries(VulkanUtilities::CommandBuffer& CmdBuff
     return NumQueriesReset;
 }
 
-QueryBatchVk::~QueryBatchVk()
-{
-    // If the command buffer has not been submitted, it never will be, so the queries are not in use
-    ReturnDiscardedQueries(0);
-}
-
-void QueryBatchVk::DiscardQuery(QUERY_TYPE Type, Uint32 Index)
-{
-    std::lock_guard<std::mutex> Lock{m_Mtx};
-    if (m_IsSubmitted)
-        m_QueryMgr.DiscardQuery(Type, Index, m_FenceValue);
-    else
-        m_DiscardedQueries.emplace_back(Type, Index);
-}
-
-void QueryBatchVk::OnSubmitted(Uint64 FenceValue)
-{
-    std::lock_guard<std::mutex> Lock{m_Mtx};
-    VERIFY(!m_IsSubmitted, "The command buffer has already been submitted");
-    m_IsSubmitted = true;
-    m_FenceValue  = FenceValue;
-    ReturnDiscardedQueries(FenceValue);
-}
-
-void QueryBatchVk::ReturnDiscardedQueries(Uint64 FenceValue)
-{
-    for (const std::pair<QUERY_TYPE, Uint32>& Query : m_DiscardedQueries)
-        m_QueryMgr.DiscardQuery(Query.first, Query.second, FenceValue);
-    m_DiscardedQueries.clear();
-}
-
 } // namespace Diligent
