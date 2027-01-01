@@ -2,6 +2,9 @@
 
 ## Current progress
 
+* Added `SwapChainDesc::AllowTearing` member (API256025)
+  * Tearing is allowed by default. In Vulkan, this changes the default present mode without VSync from
+    `VK_PRESENT_MODE_MAILBOX_KHR` to `VK_PRESENT_MODE_IMMEDIATE_KHR`, which matches Direct3D11 and Direct3D12.
 * Added `ITextureVk::GetVkImageInfo()` and `IBufferVk::GetVkBufferInfo()` to query native Vulkan resource creation parameters and memory bindings (API256021)
 * Added success results, probe mode, and path separator normalization to `IShaderSourceInputStreamFactory::CreateInputStream()` and `CreateInputStream2()` (API256020)
 * Added `SHADER_OPTIMIZATION_LEVEL` enum and `ShaderCreateInfo::ShaderOptimizationLevel` member (API256019)

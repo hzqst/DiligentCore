@@ -230,9 +230,9 @@ protected:
             }
         }
 
-        if (CheckDXGITearingSupport(pDXGIFactory))
+        if (m_SwapChainDesc.AllowTearing && CheckDXGITearingSupport(pDXGIFactory))
         {
-            m_TearingSupported = true;
+            m_TearingEnabled = true;
             swapChainDesc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
         }
 
@@ -393,7 +393,7 @@ protected:
 
         UINT Flags = 0;
         // DXGI_PRESENT_ALLOW_TEARING can only be used with sync interval 0
-        if (SyncInterval == 0 && !m_FSDesc.Fullscreen && m_TearingSupported)
+        if (SyncInterval == 0 && !m_FSDesc.Fullscreen && m_TearingEnabled)
             Flags |= DXGI_PRESENT_ALLOW_TEARING;
 
         return m_pSwapChain->Present(SyncInterval, Flags);
@@ -411,8 +411,8 @@ protected:
 
     HANDLE m_FrameLatencyWaitableObject = NULL;
 
-    Uint32 m_MaxFrameLatency  = 0;
-    bool   m_TearingSupported = false;
+    Uint32 m_MaxFrameLatency = 0;
+    bool   m_TearingEnabled  = false;
 };
 
 } // namespace Diligent

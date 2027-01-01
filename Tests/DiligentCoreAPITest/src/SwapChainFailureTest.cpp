@@ -28,11 +28,21 @@
 
 #if PLATFORM_WIN32
 
+#    if D3D11_SUPPORTED || D3D12_SUPPORTED
+#        include "WinHPreface.h"
+#        include <atlbase.h>
+#        include <dxgi1_5.h>
+#        include "WinHPostface.h"
+#    endif
 #    if D3D11_SUPPORTED
+#        include <d3d11.h>
 #        include "EngineFactoryD3D11.h"
+#        include "SwapChainD3D11.h"
 #    endif
 #    if D3D12_SUPPORTED
+#        include <d3d12.h>
 #        include "EngineFactoryD3D12.h"
+#        include "SwapChainD3D12.h"
 #    endif
 #    if VULKAN_SUPPORTED
 #        include "EngineFactoryVk.h"
@@ -93,7 +103,7 @@ protected:
         pEnv->Reset();
     }
 
-    void CreateSwapChain(TEXTURE_FORMAT DepthBufferFormat)
+    void CreateSwapChain(TEXTURE_FORMAT DepthBufferFormat, bool AllowTearing = true)
     {
         GPUTestingEnvironment*  pEnv     = GPUTestingEnvironment::GetInstance();
         IRenderDevice*          pDevice  = pEnv->GetDevice();
@@ -105,6 +115,7 @@ protected:
         Desc.Height            = kHeight;
         Desc.ColorBufferFormat = TEX_FORMAT_RGBA8_UNORM;
         Desc.DepthBufferFormat = DepthBufferFormat;
+        Desc.AllowTearing      = AllowTearing;
 
         m_pSwapChain.Release();
         switch (pDevice->GetDeviceInfo().Type)
@@ -130,7 +141,7 @@ protected:
     }
 
     // Renders and presents a few frames
-    void RenderFrames()
+    void RenderFrames(Uint32 SyncInterval = 1)
     {
         ASSERT_NE(m_pSwapChain, nullptr);
 
@@ -146,7 +157,7 @@ protected:
             pContext->SetRenderTargets(1, &pRTV, pDSV, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
             pContext->ClearRenderTarget(pRTV, Color, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
             pContext->ClearDepthStencil(pDSV, CLEAR_DEPTH_FLAG, 1.f, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-            m_pSwapChain->Present(1);
+            m_pSwapChain->Present(SyncInterval);
         }
     }
 
@@ -277,6 +288,64 @@ TEST_F(SwapChainFailureTest, WindowInUse)
     // layers only print it when the instance is destroyed, as the message callback has already been removed.
     m_pSwapChain = std::move(pFirstSwapChain);
     RenderFrames();
+}
+
+class SwapChainTearingTest : public SwapChainFailureTest
+{
+protected:
+    void Test(bool AllowTearing)
+    {
+        CreateSwapChain(TEX_FORMAT_D32_FLOAT, AllowTearing);
+        ASSERT_NE(m_pSwapChain, nullptr);
+        EXPECT_EQ(m_pSwapChain->GetDesc().AllowTearing, AllowTearing);
+        VerifyDXGIFlags(AllowTearing);
+
+        // Switch VSync on and off. Vulkan recreates the swap chain every time.
+        for (Uint32 SyncInterval : {0u, 1u, 0u})
+            ASSERT_NO_FATAL_FAILURE(RenderFrames(SyncInterval));
+
+        // The buffers must be resized with the same flags
+        m_pSwapChain->Resize(kWidth * 2, kHeight);
+        ASSERT_NO_FATAL_FAILURE(RenderFrames(0));
+        VerifyDXGIFlags(AllowTearing);
+    }
+
+private:
+    void VerifyDXGIFlags(bool AllowTearing)
+    {
+#    if D3D11_SUPPORTED || D3D12_SUPPORTED
+        CComPtr<IDXGISwapChain> pDXGISwapChain;
+#        if D3D11_SUPPORTED
+        if (RefCntAutoPtr<ISwapChainD3D11> pSwapChainD3D11{m_pSwapChain, IID_SwapChainD3D11})
+            pDXGISwapChain = pSwapChainD3D11->GetDXGISwapChain();
+#        endif
+#        if D3D12_SUPPORTED
+        if (RefCntAutoPtr<ISwapChainD3D12> pSwapChainD3D12{m_pSwapChain, IID_SwapChainD3D12})
+            pDXGISwapChain = pSwapChainD3D12->GetDXGISwapChain();
+#        endif
+        if (!pDXGISwapChain)
+            return;
+
+        CComPtr<IDXGIFactory5> pFactory5;
+        BOOL                   TearingSupported = FALSE;
+        if (SUCCEEDED(pDXGISwapChain->GetParent(IID_PPV_ARGS(&pFactory5))))
+            pFactory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &TearingSupported, sizeof(TearingSupported));
+
+        DXGI_SWAP_CHAIN_DESC Desc{};
+        ASSERT_TRUE(SUCCEEDED(pDXGISwapChain->GetDesc(&Desc)));
+        EXPECT_EQ((Desc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0, AllowTearing && TearingSupported);
+#    endif
+    }
+};
+
+TEST_F(SwapChainTearingTest, TearingAllowed)
+{
+    Test(true);
+}
+
+TEST_F(SwapChainTearingTest, TearingNotAllowed)
+{
+    Test(false);
 }
 
 } // namespace

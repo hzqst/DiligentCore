@@ -1517,6 +1517,19 @@ struct SwapChainDesc
     /// for the primary swap chain, the engine releases stale resources.
     Bool  IsPrimary                     DEFAULT_INITIALIZER(true);
 
+    /// Indicates if a new frame may be shown before the display has finished
+    /// the previous refresh, which has the lowest latency, but may result in tearing.
+    ///
+    /// - In Direct3D11 and Direct3D12, tearing is only possible in windowed mode when ISwapChain::Present()
+    ///   is called with zero sync interval, and if it is supported by the system. This member has no effect
+    ///   in fullscreen mode.
+    /// - In Vulkan, the engine prefers `VK_PRESENT_MODE_IMMEDIATE_KHR` if the sync interval is zero, and
+    ///   `VK_PRESENT_MODE_FIFO_RELAXED_KHR` otherwise. If tearing is not allowed, it uses
+    ///   `VK_PRESENT_MODE_MAILBOX_KHR` (if supported) or `VK_PRESENT_MODE_FIFO_KHR`, and the frame rate
+    ///   may be limited by the display even if the sync interval is zero.
+    /// - Other backends ignore this member.
+    Bool  AllowTearing                  DEFAULT_INITIALIZER(true);
+
 #if DILIGENT_CPP_INTERFACE
     constexpr SwapChainDesc() noexcept
     {
@@ -1534,7 +1547,8 @@ struct SwapChainDesc
                             Uint32         _BufferCount         = SwapChainDesc{}.BufferCount,
                             Float32        _DefaultDepthValue   = SwapChainDesc{}.DefaultDepthValue,
                             Uint8          _DefaultStencilValue = SwapChainDesc{}.DefaultStencilValue,
-                            Bool           _IsPrimary           = SwapChainDesc{}.IsPrimary) :
+                            Bool           _IsPrimary           = SwapChainDesc{}.IsPrimary,
+                            Bool           _AllowTearing        = SwapChainDesc{}.AllowTearing) :
         Width               {_Width              },
         Height              {_Height             },
         ColorBufferFormat   {_ColorBufferFormat  },
@@ -1542,7 +1556,8 @@ struct SwapChainDesc
         BufferCount         {_BufferCount        },
         DefaultDepthValue   {_DefaultDepthValue  },
         DefaultStencilValue {_DefaultStencilValue},
-        IsPrimary           {_IsPrimary          }
+        IsPrimary           {_IsPrimary          },
+        AllowTearing        {_AllowTearing       }
     {
     }
 #endif
