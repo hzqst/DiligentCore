@@ -358,6 +358,8 @@ based solely on the current frame, which may temporarily reduce quality.
 - `DepthFormat` in `SuperResolutionDesc` must be the **SRV-compatible format** (e.g. `TEX_FORMAT_R32_FLOAT`),
   not the depth-stencil format (e.g. `TEX_FORMAT_D32_FLOAT`). Use the format of the depth texture's
   shader resource view.
+- In Direct3D, DLSS and FSR 3 read typeless 16-bit textures as half floats, so 16-bit depth buffers are copied to
+  an internal `TEX_FORMAT_R16_UNORM` texture in every execution. Use 32-bit depth to avoid the copy.
 - `CameraNear` and `CameraFar` assume depth Z values go from 0 at the near plane to 1 at the far plane.
   If using **reverse Z**, swap the two values so that `CameraNear` contains the far plane distance and
   `CameraFar` contains the near plane distance.

@@ -205,6 +205,10 @@ public:
 
         TransitionResourceStates(Attribs);
 
+        ITextureView* const pDepthSRV = GetTypedDepthSRV(m_pDevice, Attribs);
+        if (pDepthSRV == nullptr)
+            return False;
+
         const bool AutoExposure = (m_Desc.Flags & SUPER_RESOLUTION_FLAG_AUTO_EXPOSURE) != 0;
         // Reverse Z is reported by the context flags. The planes are always passed in increasing order.
         const float NearPlane = std::min(Attribs.CameraNear, Attribs.CameraFar);
@@ -213,7 +217,7 @@ public:
         ffxDispatchDescUpscale Dispatch{};
         Dispatch.header.type             = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
         Dispatch.color                   = m_pBackend->GetResource(Attribs.pColorTextureSRV, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
-        Dispatch.depth                   = m_pBackend->GetResource(Attribs.pDepthTextureSRV, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
+        Dispatch.depth                   = m_pBackend->GetResource(pDepthSRV, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
         Dispatch.motionVectors           = m_pBackend->GetResource(Attribs.pMotionVectorsSRV, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
         Dispatch.exposure                = m_pBackend->GetResource(AutoExposure ? nullptr : Attribs.pExposureTextureSRV, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
         Dispatch.reactive                = m_pBackend->GetResource(Attribs.pReactiveMaskTextureSRV, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);

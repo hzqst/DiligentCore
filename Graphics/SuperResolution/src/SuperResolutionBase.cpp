@@ -48,6 +48,87 @@ float HaltonSequence(Uint32 Base, Uint32 Index)
 
 } // namespace
 
+ITextureView* SuperResolutionBase::GetTypedDepthSRV(IRenderDevice* pDevice, const ExecuteSuperResolutionAttribs& Attribs)
+{
+    ITextureView* const pDepthSRV = Attribs.pDepthTextureSRV;
+    if (pDepthSRV == nullptr)
+    {
+        LOG_ERROR_MESSAGE("Temporal upscaling requires a depth texture");
+        return nullptr;
+    }
+    if (!pDevice->GetDeviceInfo().IsD3DDevice())
+        return pDepthSRV;
+
+    ITexture* const        pDepth    = pDepthSRV->GetTexture();
+    const TextureDesc&     DepthDesc = pDepth->GetDesc();
+    const TextureViewDesc& ViewDesc  = pDepthSRV->GetDesc();
+    // The native resource of a depth-stencil texture with a shader resource view is always typeless.
+    const bool IsTypeless = DepthDesc.Format == TEX_FORMAT_R16_TYPELESS || (DepthDesc.BindFlags & BIND_DEPTH_STENCIL) != 0;
+    if (ViewDesc.Format != TEX_FORMAT_R16_UNORM || !IsTypeless)
+        return pDepthSRV;
+
+    // Direct3D only copies entire subresources of depth-stencil textures.
+    const MipLevelProperties MipProps = GetMipLevelProperties(DepthDesc, ViewDesc.MostDetailedMip);
+    if (!m_pDepthCopy ||
+        m_pDepthCopy->GetDesc().Width != MipProps.LogicalWidth ||
+        m_pDepthCopy->GetDesc().Height != MipProps.LogicalHeight ||
+        m_pDepthCopy->GetDesc().ImmediateContextMask != DepthDesc.ImmediateContextMask)
+    {
+        TextureDesc CopyDesc;
+        CopyDesc.Name                 = "Super resolution depth copy";
+        CopyDesc.Type                 = RESOURCE_DIM_TEX_2D;
+        CopyDesc.Width                = MipProps.LogicalWidth;
+        CopyDesc.Height               = MipProps.LogicalHeight;
+        CopyDesc.Format               = TEX_FORMAT_R16_UNORM;
+        CopyDesc.BindFlags            = BIND_SHADER_RESOURCE;
+        CopyDesc.ImmediateContextMask = DepthDesc.ImmediateContextMask;
+
+        m_pDepthCopy.Release();
+        pDevice->CreateTexture(CopyDesc, nullptr, &m_pDepthCopy);
+        if (!m_pDepthCopy)
+        {
+            LOG_ERROR_MESSAGE("Failed to create the copy of 16-bit depth texture '", DepthDesc.Name, "'");
+            return nullptr;
+        }
+    }
+
+    // If the application manages the state, the texture must already be in the shader resource state.
+    // Let the engine track the state during the copy.
+    const RESOURCE_STATE DepthState     = pDepth->GetState();
+    const bool           IsStateTracked = DepthState != RESOURCE_STATE_UNKNOWN;
+    if (!IsStateTracked)
+        pDepth->SetState(RESOURCE_STATE_SHADER_RESOURCE);
+
+    CopyTextureAttribs CopyAttribs{pDepth, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, m_pDepthCopy, RESOURCE_STATE_TRANSITION_MODE_TRANSITION};
+    CopyAttribs.SrcMipLevel = ViewDesc.MostDetailedMip;
+    CopyAttribs.SrcSlice    = ViewDesc.FirstArraySlice;
+    Attribs.pContext->CopyTexture(CopyAttribs);
+
+    const StateTransitionDesc CopyBarrier{m_pDepthCopy, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_SHADER_RESOURCE, STATE_TRANSITION_FLAG_UPDATE_STATE};
+    Attribs.pContext->TransitionResourceStates(1, &CopyBarrier);
+
+    if (IsStateTracked && Attribs.StateTransitionMode == RESOURCE_STATE_TRANSITION_MODE_TRANSITION)
+    {
+        // In Direct3D12, the engine combines read-only states, so the texture may also stay in the copy source state.
+        const StateTransitionDesc DepthBarrier{pDepth, RESOURCE_STATE_UNKNOWN, DepthState, STATE_TRANSITION_FLAG_UPDATE_STATE};
+        Attribs.pContext->TransitionResourceStates(1, &DepthBarrier);
+    }
+    else
+    {
+        // The application expects exactly the original state. Use a write state to
+        // leave the combination of read-only states.
+        const StateTransitionDesc DepthBarriers[] = {
+            {pDepth, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_COPY_DEST, STATE_TRANSITION_FLAG_UPDATE_STATE},
+            {pDepth, RESOURCE_STATE_UNKNOWN, IsStateTracked ? DepthState : RESOURCE_STATE_SHADER_RESOURCE, STATE_TRANSITION_FLAG_UPDATE_STATE},
+        };
+        Attribs.pContext->TransitionResourceStates(_countof(DepthBarriers), DepthBarriers);
+        if (!IsStateTracked)
+            pDepth->SetState(RESOURCE_STATE_UNKNOWN);
+    }
+
+    return m_pDepthCopy->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+}
+
 void PopulateHaltonJitterPattern(std::vector<SuperResolutionBase::JitterOffset>& JitterPattern, Uint32 PatternSize)
 {
     JitterPattern.resize(PatternSize);

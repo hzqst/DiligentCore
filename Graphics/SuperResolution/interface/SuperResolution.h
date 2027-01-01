@@ -222,6 +222,10 @@ struct ExecuteSuperResolutionAttribs
     /// Resource state transition mode.
     ///
     /// Specifies whether the upscaler should perform resource state transitions for the input and output textures.
+    ///
+    /// \note    In Direct3D, DLSS and FSR 3 copy 16-bit depth buffers. In all modes, the state of such a depth texture is
+    ///          temporarily changed and then restored, so no other context may use the texture at the same time.
+    ///          If its state is unknown to the engine, it must be exactly RESOURCE_STATE_SHADER_RESOURCE.
     RESOURCE_STATE_TRANSITION_MODE StateTransitionMode DEFAULT_INITIALIZER(RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 
     /// Jitter offset X applied to the projection matrix (in pixels).
