@@ -913,6 +913,94 @@ TEST(VariableShadingRateTest, TextureBasedWithRenderPass)
     pSwapChain->Present();
 }
 
+// Checks that color, depth and depth-stencil attachments can be used as input attachments
+// in a render pass with a shading rate attachment.
+TEST(VariableShadingRateTest, RenderPassWithInputAttachments)
+{
+    GPUTestingEnvironment* pEnv    = GPUTestingEnvironment::GetInstance();
+    IRenderDevice*         pDevice = pEnv->GetDevice();
+    if (!pDevice->GetDeviceInfo().Features.VariableRateShading)
+    {
+        GTEST_SKIP() << "Variable shading rate is not supported by this device";
+    }
+
+    const ShadingRateProperties& SRProps = pDevice->GetAdapterInfo().ShadingRate;
+    if (SRProps.Format != SHADING_RATE_FORMAT_PALETTE)
+    {
+        GTEST_SKIP() << "Palette shading rate format is not supported by this device";
+    }
+    if (!(SRProps.CapFlags & SHADING_RATE_CAP_FLAG_TEXTURE_BASED))
+    {
+        GTEST_SKIP() << "Shading rate texture is not supported by this device";
+    }
+
+    GPUTestingEnvironment::ScopedReleaseResources EnvironmentAutoReset;
+
+    for (TEXTURE_FORMAT DepthFormat : {TEX_FORMAT_D32_FLOAT, TEX_FORMAT_D32_FLOAT_S8X24_UINT})
+    {
+        RenderPassAttachmentDesc Attachments[4];
+        Attachments[0].Format       = TEX_FORMAT_RGBA8_UNORM;
+        Attachments[0].InitialState = RESOURCE_STATE_RENDER_TARGET;
+        Attachments[0].FinalState   = RESOURCE_STATE_INPUT_ATTACHMENT;
+        Attachments[0].LoadOp       = ATTACHMENT_LOAD_OP_CLEAR;
+        Attachments[0].StoreOp      = ATTACHMENT_STORE_OP_DISCARD;
+
+        Attachments[1].Format         = DepthFormat;
+        Attachments[1].InitialState   = RESOURCE_STATE_DEPTH_WRITE;
+        Attachments[1].FinalState     = RESOURCE_STATE_INPUT_ATTACHMENT;
+        Attachments[1].LoadOp         = ATTACHMENT_LOAD_OP_CLEAR;
+        Attachments[1].StoreOp        = ATTACHMENT_STORE_OP_DISCARD;
+        Attachments[1].StencilLoadOp  = ATTACHMENT_LOAD_OP_CLEAR;
+        Attachments[1].StencilStoreOp = ATTACHMENT_STORE_OP_DISCARD;
+
+        Attachments[2].Format       = TEX_FORMAT_R8_UINT;
+        Attachments[2].InitialState = RESOURCE_STATE_SHADING_RATE;
+        Attachments[2].FinalState   = RESOURCE_STATE_SHADING_RATE;
+        Attachments[2].LoadOp       = ATTACHMENT_LOAD_OP_LOAD;
+        Attachments[2].StoreOp      = ATTACHMENT_STORE_OP_DISCARD;
+
+        Attachments[3].Format       = TEX_FORMAT_RGBA8_UNORM;
+        Attachments[3].InitialState = RESOURCE_STATE_RENDER_TARGET;
+        Attachments[3].FinalState   = RESOURCE_STATE_RENDER_TARGET;
+        Attachments[3].LoadOp       = ATTACHMENT_LOAD_OP_CLEAR;
+        Attachments[3].StoreOp      = ATTACHMENT_STORE_OP_STORE;
+
+        const AttachmentReference   GBufferRef    = {0, RESOURCE_STATE_RENDER_TARGET};
+        const AttachmentReference   DepthRef      = {1, RESOURCE_STATE_DEPTH_WRITE};
+        const AttachmentReference   FinalColorRef = {3, RESOURCE_STATE_RENDER_TARGET};
+        const ShadingRateAttachment SRAttachment  = {{2, RESOURCE_STATE_SHADING_RATE}, SRProps.MaxTileSize[0], SRProps.MaxTileSize[1]};
+        const AttachmentReference   InputAttchRefs[] =
+            {
+                {0, RESOURCE_STATE_INPUT_ATTACHMENT},
+                {ATTACHMENT_UNUSED, RESOURCE_STATE_INPUT_ATTACHMENT},
+                {1, RESOURCE_STATE_INPUT_ATTACHMENT},
+        };
+
+        SubpassDesc Subpasses[2];
+        Subpasses[0].RenderTargetAttachmentCount = 1;
+        Subpasses[0].pRenderTargetAttachments    = &GBufferRef;
+        Subpasses[0].pDepthStencilAttachment     = &DepthRef;
+        Subpasses[0].pShadingRateAttachment      = &SRAttachment;
+
+        Subpasses[1].InputAttachmentCount        = _countof(InputAttchRefs);
+        Subpasses[1].pInputAttachments           = InputAttchRefs;
+        Subpasses[1].RenderTargetAttachmentCount = 1;
+        Subpasses[1].pRenderTargetAttachments    = &FinalColorRef;
+        Subpasses[1].pShadingRateAttachment      = &SRAttachment;
+
+        RenderPassDesc RPDesc;
+        RPDesc.Name            = "Render pass with shading rate and input attachments";
+        RPDesc.AttachmentCount = _countof(Attachments);
+        RPDesc.pAttachments    = Attachments;
+        RPDesc.SubpassCount    = _countof(Subpasses);
+        RPDesc.pSubpasses      = Subpasses;
+
+        RefCntAutoPtr<IRenderPass> pRenderPass;
+        pDevice->CreateRenderPass(RPDesc, &pRenderPass);
+        EXPECT_NE(pRenderPass, nullptr) << GetTextureFormatAttribs(DepthFormat).Name;
+    }
+}
+
 // Checks that changes of the shading rate map are applied when the render targets stay the same.
 class ShadingRateMapChangeTest : public ::testing::Test
 {
