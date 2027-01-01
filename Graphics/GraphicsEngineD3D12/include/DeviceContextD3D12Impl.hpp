@@ -484,6 +484,9 @@ private:
         // Indicates if currently committed D3D12 index buffer is up to date
         bool bCommittedD3D12IBUpToDate = false;
 
+        // Indicates if render targets or a depth buffer are, or may be, bound in the command list
+        bool bRenderTargetsBound = false;
+
         // Indicates if custom shading rate is, or may be, set in the command list
         bool bUsingShadingRate = false;
 

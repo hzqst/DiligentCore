@@ -84,6 +84,13 @@ DILIGENT_BEGIN_INTERFACE(IDeviceContextD3D12, IDeviceContext)
     /// states in the command list, it must invalidate the engine's internal state tracking by
     /// calling IDeviceContext::InvalidateState() and then manually restore all required states via
     /// appropriate Diligent API calls.
+    ///
+    /// The engine does not manage predication and sample positions, and IDeviceContext::InvalidateState()
+    /// does not reset them. If an application changes these states in the command list, they also affect
+    /// the commands of the engine. The application must reset them with native commands before it uses
+    /// the engine again:
+    /// - `SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO)`
+    /// - `SetSamplePositions(0, 0, nullptr)`
     VIRTUAL ID3D12GraphicsCommandList* METHOD(GetD3D12CommandList)(THIS) PURE;
 };
 DILIGENT_END_INTERFACE

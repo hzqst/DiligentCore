@@ -1214,6 +1214,10 @@ void DeviceContextD3D12Impl::InvalidateState()
     {
         m_CurrCmdCtx->InvalidateState();
 
+        // The render targets in the command list are unknown.
+        // Set the flag to make sure that they will be unbound when there are no render targets.
+        m_State.bRenderTargetsBound = true;
+
         // The shading rate and the shading rate map in the command list are unknown.
         // Set the flags to make sure that they will be reset when they are not used.
         if (m_pDevice->GetDeviceInfo().Features.VariableRateShading)
@@ -1416,7 +1420,13 @@ void DeviceContextD3D12Impl::CommitRenderTargets(RESOURCE_STATE_TRANSITION_MODE 
     if (NumRenderTargets > 0 || DSVHandle.ptr != 0)
     {
         // No need to flush resource barriers as this is a CPU-side command
+        m_State.bRenderTargetsBound = true;
         CmdCtx.AsGraphicsContext().GetCommandList()->OMSetRenderTargets(NumRenderTargets, RTVHandles, FALSE, DSVHandle.ptr != 0 ? &DSVHandle : nullptr);
+    }
+    else if (m_State.bRenderTargetsBound)
+    {
+        m_State.bRenderTargetsBound = false;
+        CmdCtx.AsGraphicsContext().GetCommandList()->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
     }
 
 #ifdef NTDDI_WIN10_19H1
@@ -1439,6 +1449,13 @@ void DeviceContextD3D12Impl::SetRenderTargetsExt(const SetRenderTargetsAttribs& 
 
         // Set the viewport to match the render target size
         SetViewports(1, nullptr, 0, 0);
+    }
+    else if (Attribs.NumRenderTargets == 0 && Attribs.pDepthStencil == nullptr)
+    {
+        // Unbind the render targets and the shading rate map in the command list. If there is nothing to unbind,
+        // do not access the command context: it may not exist, and an empty command list must not be submitted.
+        if (m_State.bRenderTargetsBound || m_State.bShadingRateMapBound)
+            CommitRenderTargets(RESOURCE_STATE_TRANSITION_MODE_NONE);
     }
 }
 
