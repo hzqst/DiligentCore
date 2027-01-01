@@ -62,8 +62,9 @@ ITextureView* SuperResolutionBase::GetTypedDepthSRV(IRenderDevice* pDevice, cons
     ITexture* const        pDepth    = pDepthSRV->GetTexture();
     const TextureDesc&     DepthDesc = pDepth->GetDesc();
     const TextureViewDesc& ViewDesc  = pDepthSRV->GetDesc();
-    // The native resource of a D16_UNORM texture with a shader resource view is also typeless.
-    if (ViewDesc.Format != TEX_FORMAT_R16_UNORM || (DepthDesc.Format != TEX_FORMAT_D16_UNORM && DepthDesc.Format != TEX_FORMAT_R16_TYPELESS))
+    // The native resource of a depth-stencil texture with a shader resource view is always typeless.
+    const bool IsTypeless = DepthDesc.Format == TEX_FORMAT_R16_TYPELESS || (DepthDesc.BindFlags & BIND_DEPTH_STENCIL) != 0;
+    if (ViewDesc.Format != TEX_FORMAT_R16_UNORM || !IsTypeless)
         return pDepthSRV;
 
     // Direct3D only copies entire subresources of depth-stencil textures.
@@ -106,7 +107,7 @@ ITextureView* SuperResolutionBase::GetTypedDepthSRV(IRenderDevice* pDevice, cons
     const StateTransitionDesc CopyBarrier{m_pDepthCopy, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_SHADER_RESOURCE, STATE_TRANSITION_FLAG_UPDATE_STATE};
     Attribs.pContext->TransitionResourceStates(1, &CopyBarrier);
 
-    if (IsStateTracked)
+    if (IsStateTracked && Attribs.StateTransitionMode == RESOURCE_STATE_TRANSITION_MODE_TRANSITION)
     {
         // In Direct3D12, the engine combines read-only states, so the texture may also stay in the copy source state.
         const StateTransitionDesc DepthBarrier{pDepth, RESOURCE_STATE_UNKNOWN, DepthState, STATE_TRANSITION_FLAG_UPDATE_STATE};
@@ -114,14 +115,15 @@ ITextureView* SuperResolutionBase::GetTypedDepthSRV(IRenderDevice* pDevice, cons
     }
     else
     {
-        // The application expects exactly the shader resource state. Use a write state to
+        // The application expects exactly the original state. Use a write state to
         // leave the combination of read-only states.
         const StateTransitionDesc DepthBarriers[] = {
             {pDepth, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_COPY_DEST, STATE_TRANSITION_FLAG_UPDATE_STATE},
-            {pDepth, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_SHADER_RESOURCE, STATE_TRANSITION_FLAG_UPDATE_STATE},
+            {pDepth, RESOURCE_STATE_UNKNOWN, IsStateTracked ? DepthState : RESOURCE_STATE_SHADER_RESOURCE, STATE_TRANSITION_FLAG_UPDATE_STATE},
         };
         Attribs.pContext->TransitionResourceStates(_countof(DepthBarriers), DepthBarriers);
-        pDepth->SetState(RESOURCE_STATE_UNKNOWN);
+        if (!IsStateTracked)
+            pDepth->SetState(RESOURCE_STATE_UNKNOWN);
     }
 
     return m_pDepthCopy->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);

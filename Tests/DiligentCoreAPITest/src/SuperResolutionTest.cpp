@@ -806,7 +806,7 @@ static float PatternValue(float X, float Y)
 
 // Upscales a foreground square that moves in front of a background that moves in the opposite direction, so that
 // the result depends on the depth, and returns the last output. The depth is the same for all depth formats.
-static void UpscaleWithDepthFormat(ISuperResolutionFactory* pFactory, const SuperResolutionInfo& Variant, TEXTURE_FORMAT DepthFormat, bool SwapDepth, std::vector<float4>& Output)
+static void UpscaleWithDepthFormat(ISuperResolutionFactory* pFactory, const SuperResolutionInfo& Variant, TEXTURE_FORMAT DepthFormat, bool IsDepthBuffer, bool SwapDepth, std::vector<float4>& Output)
 {
     constexpr Uint32 InputWidth      = 320;
     constexpr Uint32 InputHeight     = 180;
@@ -832,9 +832,8 @@ static void UpscaleWithDepthFormat(ISuperResolutionFactory* pFactory, const Supe
         });
     }
 
-    const bool       IsDepthBuffer = DepthFormat != TEX_FORMAT_R32_FLOAT && DepthFormat != TEX_FORMAT_R16_UNORM;
-    const BIND_FLAGS DepthBind     = IsDepthBuffer ? BIND_SHADER_RESOURCE | BIND_DEPTH_STENCIL : BIND_SHADER_RESOURCE;
-    const bool       Is16Bit       = GetTextureFormatAttribs(DepthFormat).ComponentSize == 2;
+    const BIND_FLAGS DepthBind = IsDepthBuffer ? BIND_SHADER_RESOURCE | BIND_DEPTH_STENCIL : BIND_SHADER_RESOURCE;
+    const bool       Is16Bit   = GetTextureFormatAttribs(DepthFormat).ComponentSize == 2;
 
     SuperResolutionDesc Desc;
     Desc.Name             = "Depth format test";
@@ -931,8 +930,9 @@ static void UpscaleWithDepthFormat(ISuperResolutionFactory* pFactory, const Supe
         Attribs.TimeDeltaInSeconds = 0.016f;
         Attribs.ResetHistory       = Frame == 0;
 
-        // In odd frames, the application manages the states, and the engine does not know the state of the depth texture.
-        const bool ManualStates = (Frame & 1u) != 0;
+        // In two of three frames, the application manages the states. In one of them, the engine does not know the state of the depth texture.
+        const bool ManualStates      = Frame % 3 != 0;
+        const bool UnknownDepthState = Frame % 3 == 1;
         if (ManualStates)
         {
             const StateTransitionDesc Barriers[] = {
@@ -942,14 +942,15 @@ static void UpscaleWithDepthFormat(ISuperResolutionFactory* pFactory, const Supe
                 {pOutput, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_UNORDERED_ACCESS, STATE_TRANSITION_FLAG_UPDATE_STATE},
             };
             pContext->TransitionResourceStates(_countof(Barriers), Barriers);
-            pDepth->SetState(RESOURCE_STATE_UNKNOWN);
+            if (UnknownDepthState)
+                pDepth->SetState(RESOURCE_STATE_UNKNOWN);
             Attribs.StateTransitionMode = RESOURCE_STATE_TRANSITION_MODE_NONE;
         }
 
         ASSERT_TRUE(pUpscaler->Execute(Attribs));
         if (ManualStates)
         {
-            EXPECT_EQ(pDepth->GetState(), RESOURCE_STATE_UNKNOWN);
+            EXPECT_EQ(pDepth->GetState(), UnknownDepthState ? RESOURCE_STATE_UNKNOWN : RESOURCE_STATE_SHADER_RESOURCE);
             // The validation layers report an error if the depth texture is not in the state where the application left it.
             // In Direct3D, the message is only written to the debugger output and does not fail the test.
             const StateTransitionDesc Barrier{pDepth, RESOURCE_STATE_SHADER_RESOURCE, RESOURCE_STATE_COPY_DEST, STATE_TRANSITION_FLAG_UPDATE_STATE};
@@ -1009,10 +1010,16 @@ TEST(SuperResolutionTest, TemporalDepthFormats)
         TEXTURE_FORMAT              ColorFormat;
         std::vector<TEXTURE_FORMAT> DepthFormats;
     };
-    const std::vector<FormatGroup> Groups = {
+    std::vector<FormatGroup> Groups = {
         {TEX_FORMAT_R32_FLOAT, {TEX_FORMAT_D32_FLOAT, TEX_FORMAT_R32_TYPELESS}},
         {TEX_FORMAT_R16_UNORM, {TEX_FORMAT_D16_UNORM, TEX_FORMAT_R16_TYPELESS}},
     };
+    if (GPUTestingEnvironment::GetInstance()->GetDevice()->GetDeviceInfo().IsD3DDevice())
+    {
+        // In Direct3D, depth buffers can also be created with a color format
+        for (FormatGroup& Group : Groups)
+            Group.DepthFormats.push_back(Group.ColorFormat);
+    }
 
     for (const SuperResolutionInfo& Variant : Variants)
     {
@@ -1022,13 +1029,13 @@ TEST(SuperResolutionTest, TemporalDepthFormats)
         for (const FormatGroup& Group : Groups)
         {
             std::vector<float4> Reference;
-            UpscaleWithDepthFormat(pFactory, Variant, Group.ColorFormat, /*SwapDepth = */ false, Reference);
+            UpscaleWithDepthFormat(pFactory, Variant, Group.ColorFormat, /*IsDepthBuffer = */ false, /*SwapDepth = */ false, Reference);
             ASSERT_FALSE(HasFatalFailure());
 
             {
                 // Make sure that the output depends on the depth
                 std::vector<float4> SwappedDepth;
-                UpscaleWithDepthFormat(pFactory, Variant, Group.ColorFormat, /*SwapDepth = */ true, SwappedDepth);
+                UpscaleWithDepthFormat(pFactory, Variant, Group.ColorFormat, /*IsDepthBuffer = */ false, /*SwapDepth = */ true, SwappedDepth);
                 ASSERT_FALSE(HasFatalFailure());
                 const float Difference = GetMeanDifference(SwappedDepth, Reference);
                 LOG_INFO_MESSAGE(Variant.Name, ", ", GetTextureFormatAttribs(Group.ColorFormat).Name, " swapped: mean difference ", Difference);
@@ -1041,7 +1048,7 @@ TEST(SuperResolutionTest, TemporalDepthFormats)
                 SCOPED_TRACE(std::string{Variant.Name} + ", " + FormatName);
 
                 std::vector<float4> Output;
-                UpscaleWithDepthFormat(pFactory, Variant, DepthFormat, /*SwapDepth = */ false, Output);
+                UpscaleWithDepthFormat(pFactory, Variant, DepthFormat, /*IsDepthBuffer = */ true, /*SwapDepth = */ false, Output);
                 ASSERT_FALSE(HasFatalFailure());
 
                 const float Difference = GetMeanDifference(Output, Reference);
