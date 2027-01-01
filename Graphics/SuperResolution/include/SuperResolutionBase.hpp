@@ -30,6 +30,8 @@
 #include "SuperResolution.h"
 #include "SuperResolutionFactory.h"
 #include "GraphicsAccessories.hpp"
+#include "RenderDevice.h"
+#include "RefCntAutoPtr.hpp"
 
 #include <vector>
 #include <string>
@@ -138,11 +140,24 @@ protected:
         Attribs.pContext->TransitionResourceStates(BarrierCount, Barriers.data());
     }
 
+    /// Returns the depth texture view for an upscaler that gets the native resource without the format of the view.
+    ///
+    /// In Direct3D, such upscalers read typeless 16-bit textures as half floats. 16-bit depth is copied to
+    /// an R16_UNORM texture, and the view of the copy is returned. In all other cases, returns the original view.
+    /// Returns null and logs an error if there is no depth texture or the copy can't be created.
+    ///
+    /// The method must be called after TransitionResourceStates(). The original texture stays in the shader resource state.
+    ITextureView* GetTypedDepthSRV(IRenderDevice* pDevice, const ExecuteSuperResolutionAttribs& Attribs);
+
 protected:
     SuperResolutionDesc       m_Desc;
     SuperResolutionInfo       m_Info;
     std::string               m_Name;
     std::vector<JitterOffset> m_JitterPattern;
+
+private:
+    // R16_UNORM copy of 16-bit depth, see GetTypedDepthSRV().
+    RefCntAutoPtr<ITexture> m_pDepthCopy;
 };
 
 /// Populates a Halton(2,3) jitter pattern centered at origin.

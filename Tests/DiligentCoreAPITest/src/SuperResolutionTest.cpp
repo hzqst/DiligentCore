@@ -96,10 +96,10 @@ TEST(SuperResolutionTest, EnumerateVariants)
         EXPECT_NE(Variants[VariantIdx].Name[0], '\0') << "Variant " << VariantIdx << " has empty name";
         EXPECT_NE(Variants[VariantIdx].VariantId, IID_Unknown) << "Variant " << VariantIdx << " has unknown UID";
         const auto& Info             = Variants[VariantIdx];
-        const auto  ExpectedProvider = Info.VariantId == VariantId_DLSS                                ? SUPER_RESOLUTION_PROVIDER_DLSS :
-             Info.VariantId == VariantId_FSRSpatial || Info.VariantId == VariantId_FSRTemporal         ? SUPER_RESOLUTION_PROVIDER_FSR :
-             Info.VariantId == VariantId_MetalFXSpatial || Info.VariantId == VariantId_MetalFXTemporal ? SUPER_RESOLUTION_PROVIDER_METALFX :
-                                                                                                         SUPER_RESOLUTION_PROVIDER_DIRECTSR;
+        const auto  ExpectedProvider = Info.VariantId == VariantId_DLSS                               ? SUPER_RESOLUTION_PROVIDER_DLSS :
+            Info.VariantId == VariantId_FSRSpatial || Info.VariantId == VariantId_FSRTemporal         ? SUPER_RESOLUTION_PROVIDER_FSR :
+            Info.VariantId == VariantId_MetalFXSpatial || Info.VariantId == VariantId_MetalFXTemporal ? SUPER_RESOLUTION_PROVIDER_METALFX :
+                                                                                                        SUPER_RESOLUTION_PROVIDER_DIRECTSR;
         EXPECT_EQ(ExpectedProvider, Info.Provider) << Info.Name;
     }
 
@@ -913,8 +913,8 @@ static void UpscaleWithDepthFormat(ISuperResolutionFactory* pFactory, const Supe
         auto pColor  = CreateTexture("Depth format test color", InputWidth, InputHeight, Desc.ColorFormat, BIND_SHADER_RESOURCE, ColorData.data(), sizeof(float4));
         auto pMotion = CreateTexture("Depth format test motion", InputWidth, InputHeight, Desc.MotionFormat, BIND_SHADER_RESOURCE, MotionData.data(), sizeof(float2));
         auto pDepth  = Is16Bit ?
-             CreateTexture("Depth format test depth", InputWidth, InputHeight, DepthFormat, DepthBind, DepthData16.data(), sizeof(Uint16)) :
-             CreateTexture("Depth format test depth", InputWidth, InputHeight, DepthFormat, DepthBind, DepthData32.data(), sizeof(float));
+            CreateTexture("Depth format test depth", InputWidth, InputHeight, DepthFormat, DepthBind, DepthData16.data(), sizeof(Uint16)) :
+            CreateTexture("Depth format test depth", InputWidth, InputHeight, DepthFormat, DepthBind, DepthData32.data(), sizeof(float));
         ASSERT_TRUE(pColor && pMotion && pDepth);
 
         ExecuteSuperResolutionAttribs Attribs;
@@ -930,7 +930,35 @@ static void UpscaleWithDepthFormat(ISuperResolutionFactory* pFactory, const Supe
         Attribs.CameraFovAngleVert = 1.0472f;
         Attribs.TimeDeltaInSeconds = 0.016f;
         Attribs.ResetHistory       = Frame == 0;
+
+        // In odd frames, the application manages the states, and the engine does not know the state of the depth texture.
+        const bool ManualStates = (Frame & 1u) != 0;
+        if (ManualStates)
+        {
+            const StateTransitionDesc Barriers[] = {
+                {pColor, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_SHADER_RESOURCE, STATE_TRANSITION_FLAG_UPDATE_STATE},
+                {pMotion, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_SHADER_RESOURCE, STATE_TRANSITION_FLAG_UPDATE_STATE},
+                {pDepth, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_SHADER_RESOURCE, STATE_TRANSITION_FLAG_UPDATE_STATE},
+                {pOutput, RESOURCE_STATE_UNKNOWN, RESOURCE_STATE_UNORDERED_ACCESS, STATE_TRANSITION_FLAG_UPDATE_STATE},
+            };
+            pContext->TransitionResourceStates(_countof(Barriers), Barriers);
+            pDepth->SetState(RESOURCE_STATE_UNKNOWN);
+            Attribs.StateTransitionMode = RESOURCE_STATE_TRANSITION_MODE_NONE;
+        }
+
         ASSERT_TRUE(pUpscaler->Execute(Attribs));
+        if (ManualStates)
+        {
+            EXPECT_EQ(pDepth->GetState(), RESOURCE_STATE_UNKNOWN);
+            // The validation layers report an error if the depth texture is not in the state where the application left it.
+            // In Direct3D, the message is only written to the debugger output and does not fail the test.
+            const StateTransitionDesc Barrier{pDepth, RESOURCE_STATE_SHADER_RESOURCE, RESOURCE_STATE_COPY_DEST, STATE_TRANSITION_FLAG_UPDATE_STATE};
+            pContext->TransitionResourceStates(1, &Barrier);
+        }
+        else
+        {
+            EXPECT_NE(pDepth->GetState() & RESOURCE_STATE_SHADER_RESOURCE, 0);
+        }
         // The FFX runtime supports a limited number of frames in flight.
         pContext->WaitForIdle();
         pContext->FinishFrame();
@@ -981,10 +1009,10 @@ TEST(SuperResolutionTest, TemporalDepthFormats)
         TEXTURE_FORMAT              ColorFormat;
         std::vector<TEXTURE_FORMAT> DepthFormats;
     };
-    std::vector<FormatGroup> Groups = {{TEX_FORMAT_R32_FLOAT, {TEX_FORMAT_D32_FLOAT, TEX_FORMAT_R32_TYPELESS}}};
-    // In Direct3D, DLSS and FSR get a typeless resource and appear to read 16-bit depth as half floats
-    if (GPUTestingEnvironment::GetInstance()->GetDevice()->GetDeviceInfo().IsVulkanDevice())
-        Groups.push_back({TEX_FORMAT_R16_UNORM, {TEX_FORMAT_D16_UNORM, TEX_FORMAT_R16_TYPELESS}});
+    const std::vector<FormatGroup> Groups = {
+        {TEX_FORMAT_R32_FLOAT, {TEX_FORMAT_D32_FLOAT, TEX_FORMAT_R32_TYPELESS}},
+        {TEX_FORMAT_R16_UNORM, {TEX_FORMAT_D16_UNORM, TEX_FORMAT_R16_TYPELESS}},
+    };
 
     for (const SuperResolutionInfo& Variant : Variants)
     {
@@ -1089,8 +1117,8 @@ static void UpscaleFSRPattern(ISuperResolutionFactory* pFactory, const FSRPatter
     };
     auto pColor   = CreateTexture("FSR pattern color", InputWidth, InputHeight, Desc.ColorFormat, BIND_SHADER_RESOURCE);
     auto pDepth   = TestAttribs.DepthBuffer ?
-          CreateTexture("FSR pattern depth buffer", InputWidth, InputHeight, TEX_FORMAT_D32_FLOAT, BIND_SHADER_RESOURCE | BIND_DEPTH_STENCIL) :
-          CreateTexture("FSR pattern depth", InputWidth, InputHeight, Desc.DepthFormat, BIND_SHADER_RESOURCE);
+        CreateTexture("FSR pattern depth buffer", InputWidth, InputHeight, TEX_FORMAT_D32_FLOAT, BIND_SHADER_RESOURCE | BIND_DEPTH_STENCIL) :
+        CreateTexture("FSR pattern depth", InputWidth, InputHeight, Desc.DepthFormat, BIND_SHADER_RESOURCE);
     auto pMotion  = CreateTexture("FSR pattern motion", InputWidth, InputHeight, Desc.MotionFormat, BIND_SHADER_RESOURCE);
     auto pOutput  = CreateTexture("FSR pattern output", OutputWidth, OutputHeight, Desc.OutputFormat, BIND_SHADER_RESOURCE | BIND_UNORDERED_ACCESS);
     auto pStaging = CreateTexture("FSR pattern staging", OutputWidth, OutputHeight, Desc.OutputFormat, BIND_NONE);

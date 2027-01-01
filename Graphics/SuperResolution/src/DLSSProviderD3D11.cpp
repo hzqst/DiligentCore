@@ -77,6 +77,10 @@ public:
 
         TransitionResourceStates(Attribs);
 
+        ITextureView* const pDepthSRV = GetTypedDepthSRV(m_pDevice, Attribs);
+        if (pDepthSRV == nullptr)
+            return False;
+
         auto GetD3D11Resource = [](ITextureView* pView) -> ID3D11Resource* {
             return pView != nullptr ?
                 ClassPtrCast<ITextureD3D11>(pView->GetTexture())->GetD3D11Texture() :
@@ -86,7 +90,7 @@ public:
         NVSDK_NGX_D3D11_DLSS_Eval_Params EvalParams{};
         EvalParams.Feature.pInColor                 = GetD3D11Resource(Attribs.pColorTextureSRV);
         EvalParams.Feature.pInOutput                = GetD3D11Resource(Attribs.pOutputTextureView);
-        EvalParams.pInDepth                         = GetD3D11Resource(Attribs.pDepthTextureSRV);
+        EvalParams.pInDepth                         = GetD3D11Resource(pDepthSRV);
         EvalParams.pInMotionVectors                 = GetD3D11Resource(Attribs.pMotionVectorsSRV);
         EvalParams.pInExposureTexture               = GetD3D11Resource(Attribs.pExposureTextureSRV);
         EvalParams.pInTransparencyMask              = GetD3D11Resource(Attribs.pReactiveMaskTextureSRV);
