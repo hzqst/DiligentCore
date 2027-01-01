@@ -31,6 +31,7 @@
 #include "RenderPassVkImpl.hpp"
 #include "RenderDeviceVkImpl.hpp"
 #include "VulkanTypeConversions.hpp"
+#include "GraphicsAccessories.hpp"
 #include "PlatformMisc.hpp"
 
 namespace Diligent
@@ -203,13 +204,18 @@ void RenderPassVkImpl::CreateRenderPass() noexcept(false)
         UpdateAttachmentsStates(SubpassDesc.RenderTargetAttachmentCount, SubpassDesc.pRenderTargetAttachments);
         UpdateAttachmentsStates(1, SubpassDesc.pDepthStencilAttachment);
 
-        auto ConvertAttachmentReferences = [&](Uint32 NumAttachments, const AttachmentReference* pSrcAttachments, VkImageAspectFlags AspectMask) //
+        auto ConvertAttachmentReferences = [&](Uint32 NumAttachments, const AttachmentReference* pSrcAttachments) //
         {
             AttachmentReferenceType* pCurrVkAttachmentReference = &vkAttachmentReferences[CurrAttachmentReferenceInd];
             for (Uint32 attachment = 0; attachment < NumAttachments; ++attachment, ++CurrAttachmentReferenceInd)
             {
                 const AttachmentReference& SrcAttachmentRef = pSrcAttachments[attachment];
                 AttachmentReferenceType&   DstAttachmentRef = vkAttachmentReferences[CurrAttachmentReferenceInd];
+
+                // The aspect mask is only used for input attachments and must only contain aspects of the attachment format.
+                const VkImageAspectFlags AspectMask = SrcAttachmentRef.AttachmentIndex != ATTACHMENT_UNUSED ?
+                    ComponentTypeToVkAspectMask(GetTextureFormatAttribs(m_Desc.pAttachments[SrcAttachmentRef.AttachmentIndex].Format).ComponentType) :
+                    VK_IMAGE_ASPECT_COLOR_BIT;
 
                 InitAttachmentReference(DstAttachmentRef, AspectMask);
                 DstAttachmentRef.attachment = SrcAttachmentRef.AttachmentIndex;
@@ -237,22 +243,22 @@ void RenderPassVkImpl::CreateRenderPass() noexcept(false)
         vkSubpass.inputAttachmentCount = SubpassDesc.InputAttachmentCount;
         if (SubpassDesc.InputAttachmentCount != 0)
         {
-            vkSubpass.pInputAttachments = ConvertAttachmentReferences(SubpassDesc.InputAttachmentCount, SubpassDesc.pInputAttachments, VK_IMAGE_ASPECT_COLOR_BIT);
+            vkSubpass.pInputAttachments = ConvertAttachmentReferences(SubpassDesc.InputAttachmentCount, SubpassDesc.pInputAttachments);
         }
 
         vkSubpass.colorAttachmentCount = SubpassDesc.RenderTargetAttachmentCount;
         if (SubpassDesc.RenderTargetAttachmentCount != 0)
         {
-            vkSubpass.pColorAttachments = ConvertAttachmentReferences(SubpassDesc.RenderTargetAttachmentCount, SubpassDesc.pRenderTargetAttachments, VK_IMAGE_ASPECT_COLOR_BIT);
+            vkSubpass.pColorAttachments = ConvertAttachmentReferences(SubpassDesc.RenderTargetAttachmentCount, SubpassDesc.pRenderTargetAttachments);
             if (SubpassDesc.pResolveAttachments != nullptr)
             {
-                vkSubpass.pResolveAttachments = ConvertAttachmentReferences(SubpassDesc.RenderTargetAttachmentCount, SubpassDesc.pResolveAttachments, VK_IMAGE_ASPECT_COLOR_BIT);
+                vkSubpass.pResolveAttachments = ConvertAttachmentReferences(SubpassDesc.RenderTargetAttachmentCount, SubpassDesc.pResolveAttachments);
             }
         }
 
         if (SubpassDesc.pDepthStencilAttachment != nullptr)
         {
-            vkSubpass.pDepthStencilAttachment = ConvertAttachmentReferences(1, SubpassDesc.pDepthStencilAttachment, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+            vkSubpass.pDepthStencilAttachment = ConvertAttachmentReferences(1, SubpassDesc.pDepthStencilAttachment);
         }
 
         vkSubpass.preserveAttachmentCount = SubpassDesc.PreserveAttachmentCount;
@@ -275,7 +281,7 @@ void RenderPassVkImpl::CreateRenderPass() noexcept(false)
                 SetSubpassDescriptionNext(vkSubpass, &vkSRAttachment);
                 vkSRAttachment.pNext                          = nullptr;
                 vkSRAttachment.sType                          = VK_STRUCTURE_TYPE_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR;
-                vkSRAttachment.pFragmentShadingRateAttachment = reinterpret_cast<const VkAttachmentReference2*>(ConvertAttachmentReferences(1, &SRAttachment.Attachment, VK_IMAGE_ASPECT_COLOR_BIT));
+                vkSRAttachment.pFragmentShadingRateAttachment = reinterpret_cast<const VkAttachmentReference2*>(ConvertAttachmentReferences(1, &SRAttachment.Attachment));
                 vkSRAttachment.shadingRateAttachmentTexelSize = {SRAttachment.TileSize[0], SRAttachment.TileSize[1]};
             }
             else
