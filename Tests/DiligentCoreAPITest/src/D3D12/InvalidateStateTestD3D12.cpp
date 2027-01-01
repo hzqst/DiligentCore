@@ -83,6 +83,16 @@ float4 main(float4 Pos : SV_Position) : SV_Target
 }
 )";
 
+// Same as above, but for a pipeline without render targets
+const char* PixelParityUAVPS = R"(
+RWTexture2D<unorm float4> g_Output;
+void main(float4 Pos : SV_Position)
+{
+    uint2 Coord = uint2(Pos.xy);
+    g_Output[Coord] = float4(Coord.x & 1u, Coord.y & 1u, 0.0, 1.0);
+}
+)";
+
 const char* AccumulateCS = R"(
 StructuredBuffer<uint4>   g_Input;
 RWStructuredBuffer<uint4> g_Output;
@@ -120,7 +130,8 @@ RefCntAutoPtr<IPipelineState> CreateGraphicsPSO(IRenderDevice*              pDev
                                                 const char*                 Name,
                                                 const char*                 PSSource,
                                                 PIPELINE_SHADING_RATE_FLAGS ShadingRateFlags = PIPELINE_SHADING_RATE_FLAG_NONE,
-                                                IRenderPass*                pRenderPass      = nullptr)
+                                                IRenderPass*                pRenderPass      = nullptr,
+                                                Uint32                      NumRenderTargets = 1)
 {
     RefCntAutoPtr<IShader> pVS = CreateTestShader(pDevice, "Invalidate state test VS", FullScreenVS, SHADER_TYPE_VERTEX);
     RefCntAutoPtr<IShader> pPS = CreateTestShader(pDevice, Name, PSSource, SHADER_TYPE_PIXEL);
@@ -137,8 +148,9 @@ RefCntAutoPtr<IPipelineState> CreateGraphicsPSO(IRenderDevice*              pDev
     GraphicsPipeline.pRenderPass                  = pRenderPass;
     if (pRenderPass == nullptr)
     {
-        GraphicsPipeline.NumRenderTargets = 1;
-        GraphicsPipeline.RTVFormats[0]    = RTFormat;
+        GraphicsPipeline.NumRenderTargets = static_cast<Uint8>(NumRenderTargets);
+        if (NumRenderTargets > 0)
+            GraphicsPipeline.RTVFormats[0] = RTFormat;
     }
     PSOCreateInfo.pVS = pVS;
     PSOCreateInfo.pPS = pPS;
@@ -163,7 +175,7 @@ RefCntAutoPtr<IPipelineState> CreateComputePSO(IRenderDevice* pDevice, const cha
     return pPSO;
 }
 
-RefCntAutoPtr<ITexture> CreateRenderTarget(IRenderDevice* pDevice)
+RefCntAutoPtr<ITexture> CreateRenderTarget(IRenderDevice* pDevice, Diligent::BIND_FLAGS ExtraBindFlags = BIND_NONE)
 {
     TextureDesc Desc;
     Desc.Name      = "Invalidate state test render target";
@@ -171,7 +183,7 @@ RefCntAutoPtr<ITexture> CreateRenderTarget(IRenderDevice* pDevice)
     Desc.Width     = RTSize;
     Desc.Height    = RTSize;
     Desc.Format    = RTFormat;
-    Desc.BindFlags = BIND_RENDER_TARGET;
+    Desc.BindFlags = BIND_RENDER_TARGET | ExtraBindFlags;
 
     RefCntAutoPtr<ITexture> pRenderTarget;
     pDevice->CreateTexture(Desc, nullptr, &pRenderTarget);
@@ -347,6 +359,17 @@ protected:
     void TestGraphics(const ChangeNativeStateType& ChangeNativeState);
     void TestCompute(const ChangeNativeStateType& ChangeNativeState);
 
+    // Draws without render targets and depth buffer. The pixel shader writes to the output texture.
+    void DrawWithoutTargets(ITexture* pOutput, PIPELINE_SHADING_RATE_FLAGS ShadingRateFlags = PIPELINE_SHADING_RATE_FLAG_NONE);
+
+    enum class OLD_TARGET
+    {
+        OUTPUT, // The output texture itself
+        MULTISAMPLED,
+        DEPTH
+    };
+    void TestNoTargets(OLD_TARGET OldTarget, bool InvalidateState);
+
     IRenderDevice*  m_pDevice  = nullptr;
     IDeviceContext* m_pContext = nullptr;
 
@@ -520,6 +543,96 @@ TEST_F(InvalidateStateTestD3D12, ComputeDescriptorHeaps)
     });
 }
 
+void InvalidateStateTestD3D12::DrawWithoutTargets(ITexture* pOutput, PIPELINE_SHADING_RATE_FLAGS ShadingRateFlags)
+{
+    RefCntAutoPtr<IPipelineState> pPSO = CreateGraphicsPSO(m_pDevice, "Invalidate state test - no targets", PixelParityUAVPS, ShadingRateFlags, nullptr, 0);
+    ASSERT_NE(nullptr, pPSO);
+
+    RefCntAutoPtr<IShaderResourceBinding> pSRB;
+    pPSO->CreateShaderResourceBinding(&pSRB, true);
+    ASSERT_NE(nullptr, pSRB);
+    pSRB->GetVariableByName(SHADER_TYPE_PIXEL, "g_Output")->Set(pOutput->GetDefaultView(TEXTURE_VIEW_UNORDERED_ACCESS));
+
+    // The viewport can't be derived from the render targets
+    const Viewport VP{static_cast<float>(RTSize), static_cast<float>(RTSize)};
+    m_pContext->SetViewports(1, &VP, RTSize, RTSize);
+    Draw(m_pContext, pPSO, pSRB);
+}
+
+void InvalidateStateTestD3D12::TestNoTargets(OLD_TARGET OldTarget, bool InvalidateState)
+{
+    if (!m_pInfoQueue)
+        GTEST_SKIP() << "This test requires the D3D12 debug layer";
+
+    RefCntAutoPtr<ITexture> pOutput = CreateRenderTarget(m_pDevice, BIND_UNORDERED_ACCESS);
+    ASSERT_NE(nullptr, pOutput);
+    // Note that this clears the output
+    SetRenderTarget(m_pContext, pOutput);
+
+    RefCntAutoPtr<ITexture> pOldTarget;
+    if (OldTarget != OLD_TARGET::OUTPUT)
+    {
+        const bool IsDepth = OldTarget == OLD_TARGET::DEPTH;
+
+        TextureDesc Desc;
+        Desc.Name        = "Invalidate state test old target";
+        Desc.Type        = RESOURCE_DIM_TEX_2D;
+        Desc.Width       = RTSize;
+        Desc.Height      = RTSize;
+        Desc.Format      = IsDepth ? TEX_FORMAT_D32_FLOAT : RTFormat;
+        Desc.BindFlags   = IsDepth ? BIND_DEPTH_STENCIL : BIND_RENDER_TARGET;
+        Desc.SampleCount = IsDepth ? 1 : 4;
+        m_pDevice->CreateTexture(Desc, nullptr, &pOldTarget);
+        ASSERT_NE(nullptr, pOldTarget);
+
+        ITextureView* pRTV = IsDepth ? nullptr : pOldTarget->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+        ITextureView* pDSV = IsDepth ? pOldTarget->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL) : nullptr;
+        m_pContext->SetRenderTargets(IsDepth ? 0 : 1, &pRTV, pDSV, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    }
+
+    if (InvalidateState)
+        m_pContext->InvalidateState();
+    else
+        m_pContext->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+
+    DrawWithoutTargets(pOutput);
+    if (HasFatalFailure())
+        return;
+
+    CheckFullShadingRate(ReadRenderTarget(m_pDevice, m_pContext, pOutput));
+}
+
+// Targets that are no longer bound in the engine must not stay bound in the command list
+TEST_F(InvalidateStateTestD3D12, UnbindRenderTarget)
+{
+    TestNoTargets(OLD_TARGET::OUTPUT, false);
+}
+
+TEST_F(InvalidateStateTestD3D12, UnbindMultisampledRenderTarget)
+{
+    TestNoTargets(OLD_TARGET::MULTISAMPLED, false);
+}
+
+TEST_F(InvalidateStateTestD3D12, UnbindDepthBuffer)
+{
+    TestNoTargets(OLD_TARGET::DEPTH, false);
+}
+
+TEST_F(InvalidateStateTestD3D12, InvalidateRenderTarget)
+{
+    TestNoTargets(OLD_TARGET::OUTPUT, true);
+}
+
+TEST_F(InvalidateStateTestD3D12, InvalidateMultisampledRenderTarget)
+{
+    TestNoTargets(OLD_TARGET::MULTISAMPLED, true);
+}
+
+TEST_F(InvalidateStateTestD3D12, InvalidateDepthBuffer)
+{
+    TestNoTargets(OLD_TARGET::DEPTH, true);
+}
+
 #ifdef NTDDI_WIN10_19H1
 
 class InvalidateShadingRateTestD3D12 : public InvalidateStateTestD3D12
@@ -583,6 +696,7 @@ protected:
     }
 
     void TestRenderPass(bool InvalidateState);
+    void TestNoTargetsAfterShadingRateMap(bool InvalidateState);
 };
 
 TEST_F(InvalidateShadingRateTestD3D12, ShadingRate)
@@ -766,6 +880,48 @@ TEST_F(InvalidateShadingRateTestD3D12, RenderPassAfterShadingRateMap)
 TEST_F(InvalidateShadingRateTestD3D12, RenderPassAfterInvalidateState)
 {
     TestRenderPass(true);
+}
+
+void InvalidateShadingRateTestD3D12::TestNoTargetsAfterShadingRateMap(bool InvalidateState)
+{
+    if (!IsTextureBasedShadingRateSupported())
+        GTEST_SKIP() << "Shading rate texture is not supported by this device";
+
+    RefCntAutoPtr<ITexture> pCoarseTarget = CreateRenderTarget(m_pDevice);
+    RefCntAutoPtr<ITexture> pOutput       = CreateRenderTarget(m_pDevice, BIND_UNORDERED_ACCESS);
+    ASSERT_NE(nullptr, pCoarseTarget);
+    ASSERT_NE(nullptr, pOutput);
+
+    // Clear the output
+    SetRenderTarget(m_pContext, pOutput);
+
+    DrawWithShadingRateMap(pCoarseTarget);
+    if (HasFatalFailure())
+        return;
+
+    if (InvalidateState)
+        m_pContext->InvalidateState();
+    else
+        m_pContext->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+
+    UseShadingRateMap();
+    DrawWithoutTargets(pOutput, PIPELINE_SHADING_RATE_FLAG_PER_PRIMITIVE);
+    if (HasFatalFailure())
+        return;
+
+    CheckCoarseShadingRate(ReadRenderTarget(m_pDevice, m_pContext, pCoarseTarget));
+    CheckFullShadingRate(ReadRenderTarget(m_pDevice, m_pContext, pOutput));
+}
+
+// A shading rate map must be unbound together with the render targets
+TEST_F(InvalidateShadingRateTestD3D12, NoTargetsAfterShadingRateMap)
+{
+    TestNoTargetsAfterShadingRateMap(false);
+}
+
+TEST_F(InvalidateShadingRateTestD3D12, NoTargetsAfterInvalidateState)
+{
+    TestNoTargetsAfterShadingRateMap(true);
 }
 
 #endif // NTDDI_WIN10_19H1
