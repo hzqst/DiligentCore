@@ -375,14 +375,18 @@ void SwapChainVkImpl::CreateVulkanSwapChain()
             // FIFO relaxed waits for the next VSync, but if the frame is late,
             // it still shows it even if VSync has already passed, which may
             // result in tearing.
-            PreferredPresentModes.push_back(VK_PRESENT_MODE_FIFO_RELAXED_KHR);
+            if (m_SwapChainDesc.AllowTearing)
+                PreferredPresentModes.push_back(VK_PRESENT_MODE_FIFO_RELAXED_KHR);
             PreferredPresentModes.push_back(VK_PRESENT_MODE_FIFO_KHR);
         }
         else
         {
-            // Mailbox is the lowest latency non-tearing presentation mode.
+            // Immediate mode never waits for VSync, but may result in tearing.
+            if (m_SwapChainDesc.AllowTearing)
+                PreferredPresentModes.push_back(VK_PRESENT_MODE_IMMEDIATE_KHR);
+            // Mailbox is the lowest latency non-tearing presentation mode. Note that
+            // acquiring the next image may still wait for VSync.
             PreferredPresentModes.push_back(VK_PRESENT_MODE_MAILBOX_KHR);
-            PreferredPresentModes.push_back(VK_PRESENT_MODE_IMMEDIATE_KHR);
             PreferredPresentModes.push_back(VK_PRESENT_MODE_FIFO_KHR);
         }
 
