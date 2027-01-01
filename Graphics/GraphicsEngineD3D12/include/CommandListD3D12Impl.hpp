@@ -30,11 +30,15 @@
 /// \file
 /// Declaration of Diligent::CommandListD3D12Impl class
 
+#include <memory>
+
 #include "EngineD3D12ImplTraits.hpp"
 #include "CommandListBase.hpp"
 
 namespace Diligent
 {
+
+class QueryBatchD3D12;
 
 /// Command list implementation in Direct3D12 backend.
 class CommandListD3D12Impl final : public CommandListBase<EngineD3D12ImplTraits>
@@ -45,7 +49,8 @@ public:
     CommandListD3D12Impl(IReferenceCounters*                           pRefCounters,
                          RenderDeviceD3D12Impl*                        pDevice,
                          DeviceContextD3D12Impl*                       pDeferredCtx,
-                         RenderDeviceD3D12Impl::PooledCommandContext&& pCmdContext) :
+                         RenderDeviceD3D12Impl::PooledCommandContext&& pCmdContext,
+                         std::shared_ptr<QueryBatchD3D12>              pQueryBatch) :
         // clang-format off
         TCommandListBase
         {
@@ -54,7 +59,8 @@ public:
             pDeferredCtx
         },
         m_pDeferredCtx{pDeferredCtx          },
-        m_pCmdContext {std::move(pCmdContext)}
+        m_pCmdContext {std::move(pCmdContext)},
+        m_pQueryBatch {std::move(pQueryBatch)}
     // clang-format on
     {
         VERIFY_EXPR(m_pCmdContext);
@@ -73,15 +79,18 @@ public:
         }
     }
 
-    RenderDeviceD3D12Impl::PooledCommandContext Close(RefCntAutoPtr<DeviceContextD3D12Impl>& pDeferredCtx)
+    RenderDeviceD3D12Impl::PooledCommandContext Close(RefCntAutoPtr<DeviceContextD3D12Impl>& pDeferredCtx,
+                                                      std::shared_ptr<QueryBatchD3D12>&      pQueryBatch)
     {
         pDeferredCtx = std::move(m_pDeferredCtx);
+        pQueryBatch  = std::move(m_pQueryBatch);
         return std::move(m_pCmdContext);
     }
 
 private:
     RefCntAutoPtr<DeviceContextD3D12Impl>       m_pDeferredCtx;
     RenderDeviceD3D12Impl::PooledCommandContext m_pCmdContext;
+    std::shared_ptr<QueryBatchD3D12>            m_pQueryBatch;
 };
 
 } // namespace Diligent

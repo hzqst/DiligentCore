@@ -235,7 +235,7 @@ Uint32 QueryManagerD3D12::AllocateQuery(QUERY_TYPE Type)
     return m_Heaps[Type].Allocate();
 }
 
-void QueryManagerD3D12::ReleaseQuery(QUERY_TYPE Type, Uint32 Index)
+void QueryManagerD3D12::DiscardQuery(QUERY_TYPE Type, Uint32 Index, Uint64 /*FenceValue*/)
 {
     m_Heaps[Type].Release(Index);
 }

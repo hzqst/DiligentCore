@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "Query.h"
+#include "QueryBatch.hpp"
 #include "IndexWrapper.hpp"
 
 namespace Diligent
@@ -60,7 +61,13 @@ public:
     static constexpr Uint32 InvalidIndex = static_cast<Uint32>(-1);
 
     Uint32 AllocateQuery(QUERY_TYPE Type);
-    void   ReleaseQuery(QUERY_TYPE Type, Uint32 Index);
+
+    /// Returns the query to the heap. Commands that use the query must have been submitted or recorded
+    /// in the immediate context, so that they are executed before the commands that reuse it.
+    /// There is no need to wait until they are completed, so the fence value is ignored.
+    /// Queries that are used by command lists that have not been executed yet must be discarded
+    /// through the batch, see QueryBatchD3D12.
+    void DiscardQuery(QUERY_TYPE Type, Uint32 Index, Uint64 FenceValue = 0);
 
     ID3D12QueryHeap* GetQueryHeap(QUERY_TYPE Type) const
     {
@@ -145,6 +152,12 @@ private:
 
     // Readback buffer that will contain the query data.
     CComPtr<ID3D12Resource> m_pd3d12ResolveBuffer;
+};
+
+class QueryBatchD3D12 final : public QueryBatch<QueryManagerD3D12>
+{
+public:
+    using QueryBatch<QueryManagerD3D12>::QueryBatch;
 };
 
 } // namespace Diligent
