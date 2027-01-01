@@ -62,12 +62,13 @@ void QueryVkImpl::DiscardQueries()
     {
         if (QueryPoolIdx != QueryManagerVk::InvalidIndex)
         {
-            VERIFY_EXPR(m_pQueryMgr != nullptr);
-            m_pQueryMgr->DiscardQuery(m_Desc.Type, QueryPoolIdx);
+            VERIFY_EXPR(m_pQueryBatch);
+            m_pQueryBatch->DiscardQuery(m_Desc.Type, QueryPoolIdx);
             QueryPoolIdx = QueryManagerVk::InvalidIndex;
         }
     }
-    m_pQueryMgr          = nullptr;
+    m_pQueryMgr = nullptr;
+    m_pQueryBatch.reset();
     m_QueryEndFenceValue = ~Uint64{0};
 }
 
@@ -85,6 +86,7 @@ bool QueryVkImpl::AllocateQueries()
     VERIFY_EXPR(m_pContext != nullptr);
     m_pQueryMgr = m_pContext->GetQueryManager();
     VERIFY_EXPR(m_pQueryMgr != nullptr);
+    m_pQueryBatch = m_pContext->GetQueryBatch();
     for (Uint32 i = 0; i < (m_Desc.Type == QUERY_TYPE_DURATION ? Uint32{2} : Uint32{1}); ++i)
     {
         Uint32& QueryPoolIdx = m_QueryPoolIndex[i];
@@ -125,6 +127,9 @@ bool QueryVkImpl::OnEndQuery(DeviceContextVkImpl* pContext)
         LOG_ERROR_MESSAGE("Query '", m_Desc.Name, "' is invalid: Vulkan query allocation failed");
         return false;
     }
+
+    // A duration query may be ended in another command buffer than it was begun in
+    m_pQueryBatch = m_pContext->GetQueryBatch();
 
     VERIFY_EXPR(m_pQueryMgr != nullptr);
     SoftwareQueueIndex CmdQueueId = m_pQueryMgr->GetCommandQueueId();

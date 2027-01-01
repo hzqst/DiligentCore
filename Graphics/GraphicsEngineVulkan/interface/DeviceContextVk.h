@@ -56,6 +56,7 @@ DILIGENT_BEGIN_INTERFACE(IDeviceContextVk, IDeviceContext)
     /// \param [in] pTexture  - texture to transition
     /// \param [in] NewLayout - Vulkan image layout this texture to transition to
     /// \remarks The texture state must be known to the engine.
+    ///          If the current state allows writes, a barrier is added even if the layout does not change.
     VIRTUAL void METHOD(TransitionImageLayout)(THIS_
                                                ITexture*     pTexture,
                                                VkImageLayout NewLayout) PURE;

@@ -102,9 +102,10 @@ DeviceContextVkImpl::DeviceContextVkImpl(IReferenceCounters*      pRefCounters,
     if (!IsDeferred())
     {
         PrepareCommandPool(GetCommandQueueId());
-        m_pQueryMgr = &pDeviceVkImpl->GetQueryMgr(GetCommandQueueId());
+        m_pQueryMgr   = &pDeviceVkImpl->GetQueryMgr(GetCommandQueueId());
+        m_pQueryBatch = std::make_shared<QueryBatchVk>(*m_pQueryMgr);
         EnsureVkCmdBuffer();
-        m_State.NumCommands += m_pQueryMgr->ResetStaleQueries(m_pDevice->GetLogicalDevice(), m_CommandBuffer);
+        m_State.NumCommands += m_pQueryMgr->ResetStaleQueries(m_CommandBuffer);
     }
 
     BufferDesc DummyVBDesc;
@@ -208,7 +209,8 @@ void DeviceContextVkImpl::Begin(Uint32 ImmediateContextId)
     PrepareCommandPool(CommandQueueId);
     m_DstImmediateContextId = static_cast<Uint8>(ImmediateContextId);
     VERIFY_EXPR(m_DstImmediateContextId == ImmediateContextId);
-    m_pQueryMgr = &m_pDevice->GetQueryMgr(CommandQueueId);
+    m_pQueryMgr   = &m_pDevice->GetQueryMgr(CommandQueueId);
+    m_pQueryBatch = std::make_shared<QueryBatchVk>(*m_pQueryMgr);
 }
 
 void DeviceContextVkImpl::DisposeVkCmdBuffer(SoftwareQueueIndex                  CmdQueue,
@@ -1584,6 +1586,7 @@ void DeviceContextVkImpl::Flush(Uint32               NumCommandLists,
     vkCmdBuffs.reserve(size_t{NumCommandLists} + 1);
     DeferredCtxs.reserve(size_t{NumCommandLists} + 1);
     DeferredCmdPools.reserve(NumCommandLists);
+    std::vector<std::shared_ptr<QueryBatchVk>> QueryBatches(size_t{NumCommandLists} + 1);
 
     VkCommandBuffer vkCmdBuff = m_CommandBuffer.GetVkCmdBuffer();
     if (vkCmdBuff != VK_NULL_HANDLE)
@@ -1593,7 +1596,7 @@ void DeviceContextVkImpl::Flush(Uint32               NumCommandLists,
             VERIFY_EXPR(!IsDeferred());
             // Note that vkCmdResetQueryPool must be called outside of a render pass,
             // so it is better to reset all queries at once at the end of the command buffer.
-            m_State.NumCommands += m_pQueryMgr->ResetStaleQueries(m_pDevice->GetLogicalDevice(), m_CommandBuffer);
+            m_State.NumCommands += m_pQueryMgr->ResetStaleQueries(m_CommandBuffer);
         }
 
         if (m_State.NumCommands != 0)
@@ -1621,7 +1624,7 @@ void DeviceContextVkImpl::Flush(Uint32               NumCommandLists,
         DeferredCtxs.emplace_back();
         vkCmdBuffs.emplace_back();
         DeferredCmdPools.emplace_back();
-        pCmdListVk->Close(DeferredCtxs.back(), vkCmdBuffs.back(), DeferredCmdPools.back());
+        pCmdListVk->Close(DeferredCtxs.back(), vkCmdBuffs.back(), DeferredCmdPools.back(), QueryBatches[i]);
         VERIFY(vkCmdBuffs.back() != VK_NULL_HANDLE, "Trying to execute empty command buffer");
         VERIFY_EXPR(DeferredCtxs.back() != nullptr);
         VERIFY_EXPR(DeferredCmdPools.back() != nullptr);
@@ -1708,6 +1711,15 @@ void DeviceContextVkImpl::Flush(Uint32               NumCommandLists,
 
     // Submit command buffer even if there are no commands to release stale resources.
     Uint64 SubmittedFenceValue = m_pDevice->ExecuteCommandBuffer(GetCommandQueueId(), SubmitInfo, &m_SignalFences);
+
+    // Queries that have been discarded can be reused when the submitted commands are completed
+    QueryBatches.back() = std::move(m_pQueryBatch);
+    m_pQueryBatch       = std::make_shared<QueryBatchVk>(*m_pQueryMgr);
+    for (const std::shared_ptr<QueryBatchVk>& pQueryBatch : QueryBatches)
+    {
+        if (pQueryBatch)
+            pQueryBatch->OnSubmitted(SubmittedFenceValue);
+    }
 
     // Recycle semaphores
     {
@@ -3047,13 +3059,14 @@ void DeviceContextVkImpl::FinishCommandList(ICommandList** ppCommandList)
     (void)err;
 
     // Command lists may outlive this context, so they must not use memory owned by it.
-    CommandListVkImpl* pCmdListVk{NEW_RC_OBJ(GetRawAllocator(), "CommandListVkImpl instance", CommandListVkImpl)(m_pDevice, this, vkCmdBuff, *m_CmdPool)};
+    CommandListVkImpl* pCmdListVk{NEW_RC_OBJ(GetRawAllocator(), "CommandListVkImpl instance", CommandListVkImpl)(m_pDevice, this, vkCmdBuff, *m_CmdPool, std::move(m_pQueryBatch))};
     pCmdListVk->QueryInterface(IID_CommandList, ppCommandList);
 
     m_CommandBuffer.Reset();
     m_State          = ContextState{};
     m_pPipelineState = nullptr;
     m_pQueryMgr      = nullptr;
+    m_pQueryBatch.reset();
 
     InvalidateState();
 
@@ -3203,26 +3216,6 @@ void DeviceContextVkImpl::EndQuery(IQuery* pQuery)
     }
 }
 
-
-void DeviceContextVkImpl::TransitionImageLayout(ITexture* pTexture, VkImageLayout NewLayout)
-{
-    VERIFY_EXPR(pTexture != nullptr);
-    VERIFY(m_pActiveRenderPass == nullptr, "State transitions are not allowed inside a render pass");
-    TextureVkImpl* pTextureVk = ClassPtrCast<TextureVkImpl>(pTexture);
-    if (!pTextureVk->IsInKnownState())
-    {
-        LOG_ERROR_MESSAGE("Failed to transition layout for texture '", pTextureVk->GetDesc().Name, "' because the texture state is unknown");
-        return;
-    }
-    RESOURCE_STATE NewState = VkImageLayoutToResourceState(NewLayout);
-    if (!pTextureVk->CheckState(NewState))
-    {
-        // Pending clears must be recorded before the layout changes
-        CommitDynamicRenderPassIfClearsPending();
-        TransitionTextureState(*pTextureVk, RESOURCE_STATE_UNKNOWN, NewState, STATE_TRANSITION_FLAG_UPDATE_STATE);
-    }
-}
-
 namespace
 {
 NODISCARD inline bool ResourceStateHasWriteAccess(RESOURCE_STATE State)
@@ -3238,6 +3231,26 @@ NODISCARD inline bool ResourceStateHasWriteAccess(RESOURCE_STATE State)
     return State & WriteAccessStates;
 }
 } // namespace
+
+void DeviceContextVkImpl::TransitionImageLayout(ITexture* pTexture, VkImageLayout NewLayout)
+{
+    VERIFY_EXPR(pTexture != nullptr);
+    VERIFY(m_pActiveRenderPass == nullptr, "State transitions are not allowed inside a render pass");
+    TextureVkImpl* pTextureVk = ClassPtrCast<TextureVkImpl>(pTexture);
+    if (!pTextureVk->IsInKnownState())
+    {
+        LOG_ERROR_MESSAGE("Failed to transition layout for texture '", pTextureVk->GetDesc().Name, "' because the texture state is unknown");
+        return;
+    }
+    RESOURCE_STATE NewState = VkImageLayoutToResourceState(NewLayout);
+    // Note that a barrier is required after writes even if the state does not change
+    if (!pTextureVk->CheckState(NewState) || ResourceStateHasWriteAccess(pTextureVk->GetState()))
+    {
+        // Pending clears must be recorded before the layout changes
+        CommitDynamicRenderPassIfClearsPending();
+        TransitionTextureState(*pTextureVk, RESOURCE_STATE_UNKNOWN, NewState, STATE_TRANSITION_FLAG_UPDATE_STATE);
+    }
+}
 
 void DeviceContextVkImpl::TransitionTextureState(TextureVkImpl&           TextureVk,
                                                  RESOURCE_STATE           OldState,

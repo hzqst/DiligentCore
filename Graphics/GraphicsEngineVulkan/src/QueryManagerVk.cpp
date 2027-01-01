@@ -49,7 +49,7 @@ void QueryManagerVk::QueryPoolInfo::Init(const VulkanUtilities::LogicalDevice& L
 
     m_StaleQueries.resize(m_QueryCount);
     for (Uint32 i = 0; i < m_QueryCount; ++i)
-        m_StaleQueries[i] = i;
+        m_StaleQueries[i] = {i, 0};
 }
 
 QueryManagerVk::QueryPoolInfo::~QueryPoolInfo()
@@ -82,7 +82,7 @@ Uint32 QueryManagerVk::QueryPoolInfo::Allocate()
     return Index;
 }
 
-void QueryManagerVk::QueryPoolInfo::Discard(Uint32 Index)
+void QueryManagerVk::QueryPoolInfo::Discard(Uint32 Index, Uint64 FenceValue)
 {
     std::lock_guard<std::mutex> Lock{m_QueriesMtx};
 
@@ -90,23 +90,27 @@ void QueryManagerVk::QueryPoolInfo::Discard(Uint32 Index)
     VERIFY(m_vkQueryPool != VK_NULL_HANDLE, "Query pool is not initialized");
     VERIFY(std::find(m_AvailableQueries.begin(), m_AvailableQueries.end(), Index) == m_AvailableQueries.end(),
            "Index ", Index, " already present in available queries list");
-    VERIFY(std::find(m_StaleQueries.begin(), m_StaleQueries.end(), Index) == m_StaleQueries.end(),
+    VERIFY(std::find_if(m_StaleQueries.begin(), m_StaleQueries.end(), [Index](const StaleQuery& Query) { return Query.Index == Index; }) == m_StaleQueries.end(),
            "Index ", Index, " already present in stale queries list");
 
-    m_StaleQueries.push_back(Index);
+    m_StaleQueries.push_back({Index, FenceValue});
 }
 
 Uint32 QueryManagerVk::QueryPoolInfo::ResetStaleQueries(const VulkanUtilities::LogicalDevice& LogicalDevice,
-                                                        VulkanUtilities::CommandBuffer&       CmdBuff)
+                                                        Uint64                                CompletedFenceValue,
+                                                        VulkanUtilities::CommandBuffer*       pCmdBuff)
 {
+    const bool UseHostReset = LogicalDevice.GetEnabledExtFeatures().HostQueryReset.hostQueryReset != VK_FALSE;
+    if (!UseHostReset && pCmdBuff == nullptr)
+        return 0;
+
+    std::lock_guard<std::mutex> Lock{m_QueriesMtx};
     if (m_StaleQueries.empty())
         return 0;
 
-    const VulkanUtilities::LogicalDevice::ExtensionFeatures& EnabledExtFeatures = LogicalDevice.GetEnabledExtFeatures();
-
     auto ResetQueries = [&](uint32_t FirstQuery, uint32_t QueryCount) //
     {
-        if (EnabledExtFeatures.HostQueryReset.hostQueryReset)
+        if (UseHostReset)
         {
             LogicalDevice.ResetQueryPool(m_vkQueryPool, FirstQuery, QueryCount);
         }
@@ -114,17 +118,24 @@ Uint32 QueryManagerVk::QueryPoolInfo::ResetStaleQueries(const VulkanUtilities::L
         {
             // Note that vkCmdResetQueryPool must be called outside of a render pass,
             // so it is suboptimal to postpone query reset until it is used.
-            CmdBuff.ResetQueryPool(m_vkQueryPool, FirstQuery, QueryCount);
+            pCmdBuff->ResetQueryPool(m_vkQueryPool, FirstQuery, QueryCount);
         }
     };
 
-    std::lock_guard<std::mutex> Lock{m_QueriesMtx};
     VERIFY(!IsNull(), "Query pool is not initialized");
 
     // After query pool creation, each query must be reset before it is used.
     // Queries must also be reset between uses (17.2).
-    Uint32 NumCommands = 0;
-    if (m_StaleQueries.size() == m_QueryCount)
+
+    // A query must not be reset on the host while it is used by the GPU. The reset command, on the
+    // other hand, is executed after all commands that have been submitted to the queue.
+    const auto FirstReady = std::partition(m_StaleQueries.begin(), m_StaleQueries.end(),
+                                           [&](const StaleQuery& Query) {
+                                               return UseHostReset && Query.FenceValue > CompletedFenceValue;
+                                           });
+
+    Uint32 NumCommands = static_cast<Uint32>(m_StaleQueries.end() - FirstReady);
+    if (NumCommands == m_QueryCount)
     {
         ResetQueries(0, m_QueryCount);
         m_AvailableQueries.resize(m_QueryCount);
@@ -134,14 +145,13 @@ Uint32 QueryManagerVk::QueryPoolInfo::ResetStaleQueries(const VulkanUtilities::L
     }
     else
     {
-        for (Uint32& StaleQuery : m_StaleQueries)
+        for (auto it = FirstReady; it != m_StaleQueries.end(); ++it)
         {
-            ResetQueries(StaleQuery, 1);
-            m_AvailableQueries.push_back(StaleQuery);
+            ResetQueries(it->Index, 1);
+            m_AvailableQueries.push_back(it->Index);
         }
-        NumCommands = static_cast<Uint32>(m_StaleQueries.size());
     }
-    m_StaleQueries.clear();
+    m_StaleQueries.erase(FirstReady, m_StaleQueries.end());
 
     return NumCommands;
 }
@@ -149,6 +159,7 @@ Uint32 QueryManagerVk::QueryPoolInfo::ResetStaleQueries(const VulkanUtilities::L
 QueryManagerVk::QueryManagerVk(RenderDeviceVkImpl* pRenderDeviceVk,
                                const Uint32        QueryHeapSizes[],
                                SoftwareQueueIndex  CmdQueueInd) :
+    m_DeviceVk{*pRenderDeviceVk},
     m_CommandQueueId{CmdQueueInd}
 {
     const VulkanUtilities::LogicalDevice&  LogicalDevice  = pRenderDeviceVk->GetLogicalDevice();
@@ -256,22 +267,64 @@ QueryManagerVk::~QueryManagerVk()
 
 Uint32 QueryManagerVk::AllocateQuery(QUERY_TYPE Type)
 {
-    return m_Pools[Type].Allocate();
+    QueryPoolInfo& PoolInfo = m_Pools[Type];
+
+    Uint32 Index = PoolInfo.Allocate();
+    if (Index == InvalidIndex && !PoolInfo.IsNull())
+    {
+        // Some queries may have been completed since the last flush
+        PoolInfo.ResetStaleQueries(m_DeviceVk.GetLogicalDevice(), m_DeviceVk.GetCompletedFenceValue(m_CommandQueueId), nullptr);
+        Index = PoolInfo.Allocate();
+    }
+    return Index;
 }
 
-void QueryManagerVk::DiscardQuery(QUERY_TYPE Type, Uint32 Index)
+void QueryManagerVk::DiscardQuery(QUERY_TYPE Type, Uint32 Index, Uint64 FenceValue)
 {
-    m_Pools[Type].Discard(Index);
+    m_Pools[Type].Discard(Index, FenceValue);
 }
 
-Uint32 QueryManagerVk::ResetStaleQueries(const VulkanUtilities::LogicalDevice& LogicalDevice, VulkanUtilities::CommandBuffer& CmdBuff)
+Uint32 QueryManagerVk::ResetStaleQueries(VulkanUtilities::CommandBuffer& CmdBuff)
 {
+    const Uint64 CompletedFenceValue = m_DeviceVk.GetCompletedFenceValue(m_CommandQueueId);
+
     Uint32 NumQueriesReset = 0;
     for (QueryPoolInfo& PoolInfo : m_Pools)
     {
-        NumQueriesReset += PoolInfo.ResetStaleQueries(LogicalDevice, CmdBuff);
+        NumQueriesReset += PoolInfo.ResetStaleQueries(m_DeviceVk.GetLogicalDevice(), CompletedFenceValue, &CmdBuff);
     }
     return NumQueriesReset;
+}
+
+QueryBatchVk::~QueryBatchVk()
+{
+    // If the command buffer has not been submitted, it never will be, so the queries are not in use
+    ReturnDiscardedQueries(0);
+}
+
+void QueryBatchVk::DiscardQuery(QUERY_TYPE Type, Uint32 Index)
+{
+    std::lock_guard<std::mutex> Lock{m_Mtx};
+    if (m_IsSubmitted)
+        m_QueryMgr.DiscardQuery(Type, Index, m_FenceValue);
+    else
+        m_DiscardedQueries.emplace_back(Type, Index);
+}
+
+void QueryBatchVk::OnSubmitted(Uint64 FenceValue)
+{
+    std::lock_guard<std::mutex> Lock{m_Mtx};
+    VERIFY(!m_IsSubmitted, "The command buffer has already been submitted");
+    m_IsSubmitted = true;
+    m_FenceValue  = FenceValue;
+    ReturnDiscardedQueries(FenceValue);
+}
+
+void QueryBatchVk::ReturnDiscardedQueries(Uint64 FenceValue)
+{
+    for (const std::pair<QUERY_TYPE, Uint32>& Query : m_DiscardedQueries)
+        m_QueryMgr.DiscardQuery(Query.first, Query.second, FenceValue);
+    m_DiscardedQueries.clear();
 }
 
 } // namespace Diligent

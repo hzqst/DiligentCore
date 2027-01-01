@@ -27,6 +27,7 @@
 
 #include <array>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "Vulkan/TestingEnvironmentVk.hpp"
@@ -341,6 +342,154 @@ float4 main() : SV_Target
         EXPECT_EQ(Uint64{RTSize} * RTSize * 2, QueryData.NumSamples);
     }
 
+    // Every dispatch reads what the previous one has written, so there must be a barrier between them
+    // although the resource stays in the unordered access state
+    void TestBarrierBetweenWrites(bool UseTexture)
+    {
+        static constexpr Uint32 NumElements   = 64; // Must match the shader
+        static constexpr Uint32 NumDispatches = 256;
+
+        static constexpr char BufferSource[]  = R"(
+RWByteAddressBuffer g_Data;
+uint Load(uint Id)              { return g_Data.Load(Id * 4u); }
+void Store(uint Id, uint Value) { g_Data.Store(Id * 4u, Value); }
+)";
+        static constexpr char TextureSource[] = R"(
+RWTexture2D<uint /*format=r32ui*/> g_Data;
+uint Load(uint Id)              { return g_Data[uint2(Id, 0u)]; }
+void Store(uint Id, uint Value) { g_Data[uint2(Id, 0u)] = Value; }
+)";
+        static constexpr char MainSource[]    = R"(
+[numthreads(64, 1, 1)]
+void main(uint Id : SV_DispatchThreadID)
+{
+    uint Value = Load(Id);
+    // Increase the time between the read and the write
+    uint Hash = Value;
+    for (uint i = 0u; i < 1024u; ++i)
+        Hash = Hash * 1664525u + 1013904223u;
+    Store(Id + 64u, Hash);
+    Store(Id, Value + 1u);
+}
+)";
+        const std::string     CSSource        = std::string{UseTexture ? TextureSource : BufferSource} + MainSource;
+
+        ShaderCreateInfo ShaderCI;
+        ShaderCI.SourceLanguage = SHADER_SOURCE_LANGUAGE_HLSL;
+        ShaderCI.EntryPoint     = "main";
+        ShaderCI.Desc           = {"Native commands test - CS", SHADER_TYPE_COMPUTE, true};
+        ShaderCI.Source         = CSSource.c_str();
+        RefCntAutoPtr<IShader> pCS;
+        m_pDevice->CreateShader(ShaderCI, &pCS);
+        ASSERT_NE(pCS, nullptr);
+
+        ComputePipelineStateCreateInfo PSOCreateInfo;
+        PSOCreateInfo.PSODesc.Name                               = "Native commands compute test";
+        PSOCreateInfo.PSODesc.PipelineType                       = PIPELINE_TYPE_COMPUTE;
+        PSOCreateInfo.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE;
+        PSOCreateInfo.pCS                                        = pCS;
+        RefCntAutoPtr<IPipelineState> pPSO;
+        m_pDevice->CreateComputePipelineState(PSOCreateInfo, &pPSO);
+        ASSERT_NE(pPSO, nullptr);
+
+        const std::vector<Uint32> InitialData(NumElements * 2);
+        const Uint64              DataSize = InitialData.size() * sizeof(InitialData[0]);
+
+        BufferDesc BuffDesc;
+        BuffDesc.Name      = "Native commands test buffer";
+        BuffDesc.Size      = DataSize;
+        BuffDesc.BindFlags = BIND_UNORDERED_ACCESS;
+        BuffDesc.Mode      = BUFFER_MODE_RAW;
+        BufferData             BuffData{InitialData.data(), DataSize};
+        RefCntAutoPtr<IBuffer> pBuffer;
+        m_pDevice->CreateBuffer(BuffDesc, &BuffData, &pBuffer);
+        ASSERT_NE(pBuffer, nullptr);
+
+        TextureDesc TexDesc;
+        TexDesc.Name      = "Native commands test texture";
+        TexDesc.Type      = RESOURCE_DIM_TEX_2D;
+        TexDesc.Width     = NumElements * 2;
+        TexDesc.Height    = 1;
+        TexDesc.Format    = TEX_FORMAT_R32_UINT;
+        TexDesc.BindFlags = BIND_UNORDERED_ACCESS;
+        TextureSubResData       SubresData{InitialData.data(), DataSize};
+        TextureData             TexData{&SubresData, 1};
+        RefCntAutoPtr<ITexture> pTexture;
+        m_pDevice->CreateTexture(TexDesc, &TexData, &pTexture);
+        ASSERT_NE(pTexture, nullptr);
+
+        RefCntAutoPtr<IShaderResourceBinding> pSRB;
+        pPSO->CreateShaderResourceBinding(&pSRB, true);
+        ASSERT_NE(pSRB, nullptr);
+        IDeviceObject* pUAV = UseTexture ?
+            static_cast<IDeviceObject*>(pTexture->GetDefaultView(TEXTURE_VIEW_UNORDERED_ACCESS)) :
+            static_cast<IDeviceObject*>(pBuffer->GetDefaultView(BUFFER_VIEW_UNORDERED_ACCESS));
+        pSRB->GetVariableByName(SHADER_TYPE_COMPUTE, "g_Data")->Set(pUAV);
+
+        m_pContext->SetPipelineState(pPSO);
+        m_pContext->CommitShaderResources(pSRB, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        for (Uint32 i = 0; i < NumDispatches; ++i)
+        {
+            if (UseTexture)
+                m_pContext->TransitionImageLayout(pTexture, VK_IMAGE_LAYOUT_GENERAL);
+            else
+                m_pContext->BufferMemoryBarrier(pBuffer, VK_ACCESS_SHADER_WRITE_BIT);
+            m_pContext->DispatchCompute(DispatchComputeAttribs{1, 1, 1});
+        }
+        EXPECT_EQ(RESOURCE_STATE_UNORDERED_ACCESS, UseTexture ? pTexture->GetState() : pBuffer->GetState());
+
+        std::vector<Uint32> Results(NumElements);
+        if (UseTexture)
+        {
+            TexDesc.Name           = "Native commands test staging texture";
+            TexDesc.Usage          = USAGE_STAGING;
+            TexDesc.BindFlags      = BIND_NONE;
+            TexDesc.CPUAccessFlags = CPU_ACCESS_READ;
+            RefCntAutoPtr<ITexture> pStagingTexture;
+            m_pDevice->CreateTexture(TexDesc, nullptr, &pStagingTexture);
+            ASSERT_NE(pStagingTexture, nullptr);
+
+            m_pContext->CopyTexture(CopyTextureAttribs{pTexture, RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
+                                                       pStagingTexture, RESOURCE_STATE_TRANSITION_MODE_TRANSITION});
+            m_pContext->WaitForIdle();
+
+            MappedTextureSubresource MappedData;
+            m_pContext->MapTextureSubresource(pStagingTexture, 0, 0, MAP_READ, MAP_FLAG_DO_NOT_WAIT, nullptr, MappedData);
+            ASSERT_NE(MappedData.pData, nullptr);
+            std::memcpy(Results.data(), MappedData.pData, NumElements * sizeof(Uint32));
+            m_pContext->UnmapTextureSubresource(pStagingTexture, 0, 0);
+        }
+        else
+        {
+            BuffDesc.Name           = "Native commands test staging buffer";
+            BuffDesc.Usage          = USAGE_STAGING;
+            BuffDesc.BindFlags      = BIND_NONE;
+            BuffDesc.Mode           = BUFFER_MODE_UNDEFINED;
+            BuffDesc.CPUAccessFlags = CPU_ACCESS_READ;
+            RefCntAutoPtr<IBuffer> pStagingBuffer;
+            m_pDevice->CreateBuffer(BuffDesc, nullptr, &pStagingBuffer);
+            ASSERT_NE(pStagingBuffer, nullptr);
+
+            m_pContext->CopyBuffer(pBuffer, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
+                                   pStagingBuffer, 0, DataSize, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+            m_pContext->WaitForIdle();
+
+            PVoid pData = nullptr;
+            m_pContext->MapBuffer(pStagingBuffer, MAP_READ, MAP_FLAG_DO_NOT_WAIT, pData);
+            ASSERT_NE(pData, nullptr);
+            std::memcpy(Results.data(), pData, NumElements * sizeof(Uint32));
+            m_pContext->UnmapBuffer(pStagingBuffer, MAP_READ);
+        }
+
+        Uint32 NumMismatches = 0;
+        for (Uint32 Value : Results)
+        {
+            if (Value != NumDispatches)
+                ++NumMismatches;
+        }
+        EXPECT_EQ(0u, NumMismatches);
+    }
+
 private:
     static VkImage GetVkImage(ITexture* pTexture)
     {
@@ -610,97 +759,14 @@ TEST_F(NativeCommandsTestVk, OverlappingOcclusionQueries)
     EXPECT_TRUE(BinaryQueryData.AnySamplePassed);
 }
 
-// Every dispatch reads what the previous one has written, so there must be a barrier between them
-// although the buffer stays in the unordered access state
 TEST_F(NativeCommandsTestVk, BufferMemoryBarrierBetweenWrites)
 {
-    static constexpr Uint32 NumElements   = 64; // Must match the shader
-    static constexpr Uint32 NumDispatches = 256;
-
-    static constexpr char CSSource[] = R"(
-RWByteAddressBuffer g_Data;
-
-[numthreads(64, 1, 1)]
-void main(uint Id : SV_DispatchThreadID)
-{
-    uint Value = g_Data.Load(Id * 4u);
-    // Increase the time between the read and the write
-    uint Hash = Value;
-    for (uint i = 0u; i < 1024u; ++i)
-        Hash = Hash * 1664525u + 1013904223u;
-    g_Data.Store((Id + 64u) * 4u, Hash);
-    g_Data.Store(Id * 4u, Value + 1u);
+    TestBarrierBetweenWrites(false);
 }
-)";
 
-    ShaderCreateInfo ShaderCI;
-    ShaderCI.SourceLanguage = SHADER_SOURCE_LANGUAGE_HLSL;
-    ShaderCI.EntryPoint     = "main";
-    ShaderCI.Desc           = {"Native commands test - CS", SHADER_TYPE_COMPUTE, true};
-    ShaderCI.Source         = CSSource;
-    RefCntAutoPtr<IShader> pCS;
-    m_pDevice->CreateShader(ShaderCI, &pCS);
-    ASSERT_NE(pCS, nullptr);
-
-    ComputePipelineStateCreateInfo PSOCreateInfo;
-    PSOCreateInfo.PSODesc.Name                               = "Native commands compute test";
-    PSOCreateInfo.PSODesc.PipelineType                       = PIPELINE_TYPE_COMPUTE;
-    PSOCreateInfo.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE;
-    PSOCreateInfo.pCS                                        = pCS;
-    RefCntAutoPtr<IPipelineState> pPSO;
-    m_pDevice->CreateComputePipelineState(PSOCreateInfo, &pPSO);
-    ASSERT_NE(pPSO, nullptr);
-
-    const std::vector<Uint32> InitialData(NumElements * 2);
-
-    BufferDesc BuffDesc;
-    BuffDesc.Name      = "Native commands test buffer";
-    BuffDesc.Size      = InitialData.size() * sizeof(InitialData[0]);
-    BuffDesc.BindFlags = BIND_UNORDERED_ACCESS;
-    BuffDesc.Mode      = BUFFER_MODE_RAW;
-    BufferData             BuffData{InitialData.data(), BuffDesc.Size};
-    RefCntAutoPtr<IBuffer> pBuffer;
-    m_pDevice->CreateBuffer(BuffDesc, &BuffData, &pBuffer);
-    ASSERT_NE(pBuffer, nullptr);
-
-    BuffDesc.Name           = "Native commands test staging buffer";
-    BuffDesc.Usage          = USAGE_STAGING;
-    BuffDesc.BindFlags      = BIND_NONE;
-    BuffDesc.Mode           = BUFFER_MODE_UNDEFINED;
-    BuffDesc.CPUAccessFlags = CPU_ACCESS_READ;
-    RefCntAutoPtr<IBuffer> pStagingBuffer;
-    m_pDevice->CreateBuffer(BuffDesc, nullptr, &pStagingBuffer);
-    ASSERT_NE(pStagingBuffer, nullptr);
-
-    RefCntAutoPtr<IShaderResourceBinding> pSRB;
-    pPSO->CreateShaderResourceBinding(&pSRB, true);
-    ASSERT_NE(pSRB, nullptr);
-    pSRB->GetVariableByName(SHADER_TYPE_COMPUTE, "g_Data")->Set(pBuffer->GetDefaultView(BUFFER_VIEW_UNORDERED_ACCESS));
-
-    m_pContext->SetPipelineState(pPSO);
-    m_pContext->CommitShaderResources(pSRB, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-    for (Uint32 i = 0; i < NumDispatches; ++i)
-    {
-        m_pContext->BufferMemoryBarrier(pBuffer, VK_ACCESS_SHADER_WRITE_BIT);
-        m_pContext->DispatchCompute(DispatchComputeAttribs{1, 1, 1});
-    }
-    EXPECT_EQ(RESOURCE_STATE_UNORDERED_ACCESS, pBuffer->GetState());
-
-    m_pContext->CopyBuffer(pBuffer, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
-                           pStagingBuffer, 0, BuffDesc.Size, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-    m_pContext->WaitForIdle();
-
-    PVoid pData = nullptr;
-    m_pContext->MapBuffer(pStagingBuffer, MAP_READ, MAP_FLAG_DO_NOT_WAIT, pData);
-    ASSERT_NE(pData, nullptr);
-    Uint32 NumMismatches = 0;
-    for (Uint32 i = 0; i < NumElements; ++i)
-    {
-        if (static_cast<const Uint32*>(pData)[i] != NumDispatches)
-            ++NumMismatches;
-    }
-    m_pContext->UnmapBuffer(pStagingBuffer, MAP_READ);
-    EXPECT_EQ(0u, NumMismatches);
+TEST_F(NativeCommandsTestVk, TransitionImageLayoutBetweenWrites)
+{
+    TestBarrierBetweenWrites(true);
 }
 
 } // namespace

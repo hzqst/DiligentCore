@@ -31,6 +31,7 @@
 /// Declaration of Diligent::QueryVkImpl class
 
 #include <array>
+#include <memory>
 
 #include "EngineVkImplTraits.hpp"
 #include "QueryBase.hpp"
@@ -81,6 +82,9 @@ private:
     Uint64 m_LastExtendedTimestampCounter = 0;
 
     QueryManagerVk* m_pQueryMgr = nullptr;
+
+    // The batch of the last command buffer that uses the query.
+    std::shared_ptr<QueryBatchVk> m_pQueryBatch;
 };
 
 } // namespace Diligent

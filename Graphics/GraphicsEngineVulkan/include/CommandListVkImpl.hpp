@@ -30,6 +30,8 @@
 /// \file
 /// Declaration of Diligent::CommandListVkImpl class
 
+#include <memory>
+
 #include "EngineVkImplTraits.hpp"
 #include "VulkanUtilities/VulkanHeaders.h"
 #include "CommandListBase.hpp"
@@ -42,6 +44,8 @@ class CommandBufferPool;
 namespace Diligent
 {
 
+class QueryBatchVk;
+
 /// Command list implementation in Vulkan backend.
 class CommandListVkImpl final : public CommandListBase<EngineVkImplTraits>
 {
@@ -52,12 +56,14 @@ public:
                       RenderDeviceVkImpl*                 pDevice,
                       DeviceContextVkImpl*                pDeferredCtx,
                       VkCommandBuffer                     vkCmdBuff,
-                      VulkanUtilities::CommandBufferPool& CmdPool) :
+                      VulkanUtilities::CommandBufferPool& CmdPool,
+                      std::shared_ptr<QueryBatchVk>       pQueryBatch) :
         // clang-format off
         TCommandListBase {pRefCounters, pDevice, pDeferredCtx},
         m_pDeferredCtx   {pDeferredCtx},
         m_vkCmdBuff      {vkCmdBuff   },
-        m_pCmdPool       {&CmdPool    }
+        m_pCmdPool       {&CmdPool    },
+        m_pQueryBatch    {std::move(pQueryBatch)}
     // clang-format on
     {
     }
@@ -69,11 +75,13 @@ public:
 
     void Close(RefCntAutoPtr<IDeviceContext>&       outDeferredCtx,
                VkCommandBuffer&                     outVkCmdBuff,
-               VulkanUtilities::CommandBufferPool*& outCmdPool)
+               VulkanUtilities::CommandBufferPool*& outCmdPool,
+               std::shared_ptr<QueryBatchVk>&       outQueryBatch)
     {
         outVkCmdBuff   = m_vkCmdBuff;
         outDeferredCtx = std::move(m_pDeferredCtx);
         outCmdPool     = m_pCmdPool;
+        outQueryBatch  = std::move(m_pQueryBatch);
         m_vkCmdBuff    = VK_NULL_HANDLE;
         m_pCmdPool     = nullptr;
     }
@@ -86,6 +94,8 @@ private:
     // The current pool of the context can't be used when the list is executed because the context
     // may already be recording commands for another queue family.
     VulkanUtilities::CommandBufferPool* m_pCmdPool;
+
+    std::shared_ptr<QueryBatchVk> m_pQueryBatch;
 };
 
 } // namespace Diligent
