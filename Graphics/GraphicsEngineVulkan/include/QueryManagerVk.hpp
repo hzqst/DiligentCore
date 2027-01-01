@@ -29,6 +29,7 @@
 
 #include <mutex>
 #include <array>
+#include <utility>
 #include <vector>
 
 #include "Query.h"
@@ -60,7 +61,12 @@ public:
     static constexpr Uint32 InvalidIndex = static_cast<Uint32>(-1);
 
     Uint32 AllocateQuery(QUERY_TYPE Type);
-    void   DiscardQuery(QUERY_TYPE Type, Uint32 Index);
+
+    /// Returns the query to the pool. FenceValue is the value that is signaled when all commands
+    /// that use the query are completed, or 0 if there are no such commands.
+    /// Queries that are used by commands that have not been submitted yet must be discarded
+    /// through the batch, see QueryBatchVk.
+    void DiscardQuery(QUERY_TYPE Type, Uint32 Index, Uint64 FenceValue);
 
     VkQueryPool GetQueryPool(QUERY_TYPE Type) const
     {
@@ -77,8 +83,8 @@ public:
         return m_TimestampValidBits;
     }
 
-    Uint32 ResetStaleQueries(const VulkanUtilities::LogicalDevice& LogicalDevice,
-                             VulkanUtilities::CommandBuffer&       CmdBuff);
+    /// Resets discarded queries that are no longer in use and makes them available.
+    Uint32 ResetStaleQueries(VulkanUtilities::CommandBuffer& CmdBuff);
 
     SoftwareQueueIndex GetCommandQueueId() const
     {
@@ -104,8 +110,12 @@ private:
         // clang-format on
 
         Uint32 Allocate();
-        void   Discard(Uint32 Index);
-        Uint32 ResetStaleQueries(const VulkanUtilities::LogicalDevice& LogicalDevice, VulkanUtilities::CommandBuffer& CmdBuff);
+        void   Discard(Uint32 Index, Uint64 FenceValue);
+
+        // If pCmdBuff is null, queries are only reset if the device supports host query reset.
+        Uint32 ResetStaleQueries(const VulkanUtilities::LogicalDevice& LogicalDevice,
+                                 Uint64                                CompletedFenceValue,
+                                 VulkanUtilities::CommandBuffer*       pCmdBuff);
 
         QUERY_TYPE GetType() const
         {
@@ -135,10 +145,18 @@ private:
         Uint32     m_QueryCount          = 0;
         Uint32     m_MaxAllocatedQueries = 0;
 
-        std::mutex          m_QueriesMtx;
-        std::vector<Uint32> m_AvailableQueries;
-        std::vector<Uint32> m_StaleQueries;
+        struct StaleQuery
+        {
+            Uint32 Index;
+            Uint64 FenceValue;
+        };
+
+        std::mutex              m_QueriesMtx;
+        std::vector<Uint32>     m_AvailableQueries;
+        std::vector<StaleQuery> m_StaleQueries;
     };
+
+    RenderDeviceVkImpl& m_DeviceVk;
 
     const SoftwareQueueIndex m_CommandQueueId;
 
@@ -146,6 +164,43 @@ private:
 
     Uint64 m_CounterFrequency   = 0;
     Uint32 m_TimestampValidBits = 0;
+};
+
+/// Keeps queries that are used by one command buffer and have been discarded before it was submitted.
+
+/// The fence value of the command buffer is not known until it is submitted, which may be much later
+/// if it was recorded by a deferred context. The batch is shared by the context or the command list that
+/// owns the command buffer and by the queries.
+class QueryBatchVk
+{
+public:
+    explicit QueryBatchVk(QueryManagerVk& QueryMgr) noexcept :
+        m_QueryMgr{QueryMgr}
+    {}
+    ~QueryBatchVk();
+
+    // clang-format off
+    QueryBatchVk           (const QueryBatchVk&)  = delete;
+    QueryBatchVk           (      QueryBatchVk&&) = delete;
+    QueryBatchVk& operator=(const QueryBatchVk&)  = delete;
+    QueryBatchVk& operator=(      QueryBatchVk&&) = delete;
+    // clang-format on
+
+    void DiscardQuery(QUERY_TYPE Type, Uint32 Index);
+
+    /// Must be called after the command buffer has been submitted.
+    void OnSubmitted(Uint64 FenceValue);
+
+private:
+    void ReturnDiscardedQueries(Uint64 FenceValue);
+
+    QueryManagerVk& m_QueryMgr;
+
+    std::mutex m_Mtx;
+    bool       m_IsSubmitted = false;
+    Uint64     m_FenceValue  = 0;
+
+    std::vector<std::pair<QUERY_TYPE, Uint32>> m_DiscardedQueries;
 };
 
 } // namespace Diligent

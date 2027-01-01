@@ -171,12 +171,13 @@ protected:
 
         pContext->SetPipelineState(sm_pPSO);
 
-        DrawAttribs drawAttrs{4, DRAW_FLAG_VERIFY_ALL, 32};
+        DrawAttribs drawAttrs{4, DRAW_FLAG_VERIFY_ALL, sm_NumQuadInstances};
         pContext->Draw(drawAttrs);
     }
 
-    static constexpr Uint32 sm_NumTestQueries = 3;
-    static constexpr Uint32 sm_NumFrames      = 5;
+    static constexpr Uint32 sm_NumTestQueries   = 3;
+    static constexpr Uint32 sm_NumFrames        = 5;
+    static constexpr Uint32 sm_NumQuadInstances = 32;
 
     void InitTestQueries(IDeviceContext* pContext, std::vector<RefCntAutoPtr<IQuery>>& Queries, const QueryDesc& queryDesc)
     {
@@ -227,6 +228,36 @@ protected:
                 WaitForQuery(Queries[i]);
             }
         }
+    }
+
+    static RefCntAutoPtr<IQuery> CreateOcclusionQuery()
+    {
+        QueryDesc Desc;
+        Desc.Name = "Occlusion query";
+        Desc.Type = QUERY_TYPE_OCCLUSION;
+        RefCntAutoPtr<IQuery> pQuery;
+        GPUTestingEnvironment::GetInstance()->GetDevice()->CreateQuery(Desc, &pQuery);
+        return pQuery;
+    }
+
+    static void DrawQuadWithQuery(IDeviceContext* pContext, IQuery* pQuery)
+    {
+        pContext->BeginQuery(pQuery);
+        DrawQuad(pContext);
+        pContext->EndQuery(pQuery);
+    }
+
+    // Checks the result of DrawQuadWithQuery(). The commands that use the query must have been completed.
+    static void CheckOcclusionQuery(IQuery* pQuery)
+    {
+        if (GPUTestingEnvironment::GetInstance()->GetDevice()->GetDeviceInfo().IsGLDevice())
+            WaitForQuery(pQuery);
+
+        QueryDataOcclusion QueryData;
+        ASSERT_TRUE(pQuery->GetData(&QueryData, sizeof(QueryData)));
+        const Uint64 NumSamples = Uint64{sm_TextureSize} * sm_TextureSize / 16 * sm_NumQuadInstances;
+        EXPECT_GE(QueryData.NumSamples, NumSamples);
+        EXPECT_LT(QueryData.NumSamples, NumSamples * 2);
     }
 
     static void WaitForQuery(IQuery* pQuery)
@@ -495,6 +526,141 @@ TEST_F(QueryTest, Duration)
                 EXPECT_TRUE(QueryData.Frequency == 0 || QueryData.Duration > 0);
             }
         }
+    }
+}
+
+// Releases queries before the commands that use them are submitted
+TEST_F(QueryTest, ReleaseBeforeSubmission)
+{
+    auto* pEnv = GPUTestingEnvironment::GetInstance();
+    if (!pEnv->GetDevice()->GetDeviceInfo().Features.OcclusionQueries)
+        GTEST_SKIP() << "Occlusion queries are not supported by this device";
+
+    GPUTestingEnvironment::ScopedReset EnvironmentAutoReset;
+
+    auto* pContext = pEnv->GetDeviceContext();
+    for (Uint32 frame = 0; frame < sm_NumFrames; ++frame)
+    {
+        {
+            RefCntAutoPtr<IQuery> pReleasedQuery = CreateOcclusionQuery();
+            ASSERT_NE(pReleasedQuery, nullptr);
+            DrawQuadWithQuery(pContext, pReleasedQuery);
+        }
+        pContext->Flush();
+
+        // This query must not use the same native query while it is used by the previous commands
+        RefCntAutoPtr<IQuery> pQuery = CreateOcclusionQuery();
+        ASSERT_NE(pQuery, nullptr);
+        DrawQuadWithQuery(pContext, pQuery);
+        pContext->WaitForIdle();
+        CheckOcclusionQuery(pQuery);
+    }
+}
+
+// Begins a query again before the commands that use it are completed
+TEST_F(QueryTest, ReuseBeforeCompletion)
+{
+    auto* pEnv = GPUTestingEnvironment::GetInstance();
+    if (!pEnv->GetDevice()->GetDeviceInfo().Features.OcclusionQueries)
+        GTEST_SKIP() << "Occlusion queries are not supported by this device";
+
+    GPUTestingEnvironment::ScopedReset EnvironmentAutoReset;
+
+    RefCntAutoPtr<IQuery> pQuery = CreateOcclusionQuery();
+    ASSERT_NE(pQuery, nullptr);
+
+    auto* pContext = pEnv->GetDeviceContext();
+    for (Uint32 frame = 0; frame < 32; ++frame)
+    {
+        DrawQuadWithQuery(pContext, pQuery);
+        pContext->Flush();
+    }
+    pContext->WaitForIdle();
+    CheckOcclusionQuery(pQuery);
+}
+
+// Releases a query before the command list that uses it is executed
+TEST_F(QueryTest, ReleaseBeforeCommandListExecution)
+{
+    auto* pEnv       = GPUTestingEnvironment::GetInstance();
+    auto* pDevice    = pEnv->GetDevice();
+    auto& DeviceInfo = pDevice->GetDeviceInfo();
+    if (!DeviceInfo.Features.OcclusionQueries)
+        GTEST_SKIP() << "Occlusion queries are not supported by this device";
+    if (pEnv->GetNumDeferredContexts() == 0)
+        GTEST_SKIP() << "Deferred contexts are not supported by this device";
+    if (DeviceInfo.IsMetalDevice())
+        GTEST_SKIP() << "Queries are not supported in deferred contexts on Metal";
+    if (DeviceInfo.Type == RENDER_DEVICE_TYPE_D3D12)
+        GTEST_SKIP() << "Known issue: in D3D12, the native query is reused before the command list is executed";
+
+    GPUTestingEnvironment::ScopedReset EnvironmentAutoReset;
+
+    auto* pContext     = pEnv->GetDeviceContext();
+    auto* pDeferredCtx = pEnv->GetDeferredContext(0);
+    for (Uint32 frame = 0; frame < sm_NumFrames; ++frame)
+    {
+        DrawQuad(pContext);
+
+        RefCntAutoPtr<ICommandList> pCmdList;
+        {
+            RefCntAutoPtr<IQuery> pReleasedQuery = CreateOcclusionQuery();
+            ASSERT_NE(pReleasedQuery, nullptr);
+            pDeferredCtx->Begin(pContext->GetDesc().ContextId);
+            // Draw twice to distinguish the result from the other queries
+            pDeferredCtx->BeginQuery(pReleasedQuery);
+            DrawQuad(pDeferredCtx);
+            DrawQuad(pDeferredCtx);
+            pDeferredCtx->EndQuery(pReleasedQuery);
+            pDeferredCtx->FinishCommandList(&pCmdList);
+            ASSERT_NE(pCmdList, nullptr);
+        }
+        pContext->Flush();
+
+        // This query must not use the same native query as the command list
+        RefCntAutoPtr<IQuery> pQuery = CreateOcclusionQuery();
+        ASSERT_NE(pQuery, nullptr);
+        DrawQuadWithQuery(pContext, pQuery);
+        pContext->WaitForIdle();
+
+        ICommandList* ppCmdLists[] = {pCmdList};
+        pContext->ExecuteCommandLists(1, ppCmdLists);
+        pDeferredCtx->FinishFrame();
+
+        RefCntAutoPtr<IQuery> pNextQuery = CreateOcclusionQuery();
+        ASSERT_NE(pNextQuery, nullptr);
+        DrawQuadWithQuery(pContext, pNextQuery);
+        pContext->WaitForIdle();
+
+        CheckOcclusionQuery(pQuery);
+        CheckOcclusionQuery(pNextQuery);
+    }
+}
+
+// Native queries must be available again as soon as the commands that use them are completed
+TEST_F(QueryTest, ReleaseManyQueries)
+{
+    auto* pEnv = GPUTestingEnvironment::GetInstance();
+    if (!pEnv->GetDevice()->GetDeviceInfo().Features.OcclusionQueries)
+        GTEST_SKIP() << "Occlusion queries are not supported by this device";
+
+    GPUTestingEnvironment::ScopedReset EnvironmentAutoReset;
+
+    // More than a half of the default pool size
+    static constexpr Uint32 NumQueries = 100;
+
+    auto* pContext = pEnv->GetDeviceContext();
+    for (Uint32 frame = 0; frame < sm_NumFrames; ++frame)
+    {
+        std::vector<RefCntAutoPtr<IQuery>> Queries(NumQueries);
+        for (auto& pQuery : Queries)
+        {
+            pQuery = CreateOcclusionQuery();
+            ASSERT_NE(pQuery, nullptr);
+            DrawQuadWithQuery(pContext, pQuery);
+        }
+        pContext->WaitForIdle();
+        CheckOcclusionQuery(Queries.back());
     }
 }
 

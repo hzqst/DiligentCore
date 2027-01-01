@@ -64,6 +64,7 @@ namespace Diligent
 {
 
 class QueryManagerVk;
+class QueryBatchVk;
 
 /// Device context implementation in Vulkan backend.
 class DeviceContextVkImpl final : public DeviceContextNextGenBase<EngineVkImplTraits>
@@ -414,6 +415,9 @@ public:
 
     QueryManagerVk* GetQueryManager() { return m_pQueryMgr; }
 
+    /// Returns the batch of the command buffer that is being recorded.
+    const std::shared_ptr<QueryBatchVk>& GetQueryBatch() const { return m_pQueryBatch; }
+
     __forceinline size_t GetDynamicBufferOffset(const BufferVkImpl* pBuffer, bool VerifyAllocation = true);
 
 #ifdef DILIGENT_DEVELOPMENT
@@ -666,6 +670,8 @@ private:
 
     QueryManagerVk* m_pQueryMgr            = nullptr;
     Int32           m_ActiveQueriesCounter = 0;
+
+    std::shared_ptr<QueryBatchVk> m_pQueryBatch;
 
     std::vector<VkClearValue> m_vkClearValues;
 

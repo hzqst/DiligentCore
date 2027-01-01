@@ -332,8 +332,6 @@ TEST(RayReconstructionTest, EvaluateAndReadback)
                     EXPECT_FALSE(RR->Execute(A));
                 }
                 Context->EndQuery(ActiveQuery);
-                // Do not release the query before the commands that use it are executed
-                Context->WaitForIdle();
             }
         }
 #if SUPER_RESOLUTION_SUPPORTED
